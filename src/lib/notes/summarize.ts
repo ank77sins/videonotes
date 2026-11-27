@@ -21,30 +21,29 @@ interface Tuning {
   concurrency: number;
   chunkTokens: number;
   finalTokens: Record<PdfOptions["depth"], number>;
-  deadlineMs: number;
 }
 
 const CLOUD_TUNING: Tuning = {
   chunkChars: 9000,
-  maxChunks: 60,
-  callChars: 26000,
+  maxChunks: 40,
+  callChars: 24000,
   singlePassChars: 45000,
   concurrency: 6,
   chunkTokens: 1200,
   finalTokens: { brief: 3500, standard: 6000, detailed: 8000 },
-  deadlineMs: 15 * 60_000,
 };
 
 const LOCAL_TUNING: Tuning = {
   chunkChars: 6000,
-  maxChunks: 8,
+  maxChunks: 10,
   callChars: 12000,
   singlePassChars: 18000,
   concurrency: 2,
   chunkTokens: 700,
   finalTokens: { brief: 1800, standard: 2400, detailed: 3000 },
-  deadlineMs: 40 * 60_000,
 };
+
+const MAX_FINAL_BODY_CHARS = 90000;
 
 function isCloud(cfg: LlmConfig): boolean {
   return cfg.provider !== "ollama" && cfg.provider !== "none";
@@ -53,8 +52,6 @@ function isCloud(cfg: LlmConfig): boolean {
 function tuningFor(cfg: LlmConfig): Tuning {
   return isCloud(cfg) ? CLOUD_TUNING : LOCAL_TUNING;
 }
-
-const MAX_TRANSCRIPT_CHARS = 120000;
 
 interface Chunk {
   text: string;
@@ -80,7 +77,7 @@ function buildChunks(segments: TranscriptSegment[], size: number): Chunk[] {
 
 interface PackResult {
   chunks: Chunk[];
-  dropped: boolean;
+  truncated: boolean;
 }
 
 function packChunks(chunks: Chunk[], tuning: Tuning): PackResult {
@@ -105,7 +102,7 @@ function packChunks(chunks: Chunk[], tuning: Tuning): PackResult {
   }
   if (buf.trim()) groups.push({ text: buf.trim(), start });
 
-  if (groups.length <= tuning.maxChunks) return { chunks: groups, dropped: false };
+  if (groups.length <= tuning.maxChunks) return { chunks: groups, truncated: false };
 
   const sampled: Chunk[] = [];
   const step = groups.length / tuning.maxChunks;
@@ -113,24 +110,7 @@ function packChunks(chunks: Chunk[], tuning: Tuning): PackResult {
     const index = Math.min(groups.length - 1, Math.floor(i * step));
     sampled.push(groups[index]);
   }
-  return { chunks: sampled, dropped: true };
-}
-
-function groupByChars(items: string[], budget: number): string[][] {
-  const groups: string[][] = [];
-  let buf: string[] = [];
-  let size = 0;
-  for (const item of items) {
-    if (buf.length && size + item.length > budget) {
-      groups.push(buf);
-      buf = [];
-      size = 0;
-    }
-    buf.push(item);
-    size += item.length;
-  }
-  if (buf.length) groups.push(buf);
-  return groups;
+  return { chunks: sampled, truncated: true };
 }
 
 function safeJson<T>(raw: string): T | null {
@@ -210,9 +190,25 @@ const SCHEMA_HINT = [
   "overview is 2-4 sentences. keyTakeaways has at most 5 bullets, each a fact from the transcript. timestamp is total seconds or null. questions only for study-guide or qa styles, otherwise [].",
 ].join(" ");
 
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
+  let lastError: unknown;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastError = err;
+      if (i < attempts - 1) await sleep(800 * (i + 1));
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("Request failed.");
+}
+
 async function mapChunks(
   chunks: Chunk[],
   cfg: LlmConfig,
+  tuning: Tuning,
   onProgress?: (done: number, total: number) => void,
 ): Promise<string[]> {
   const out: string[] = new Array(chunks.length).fill("");
@@ -221,17 +217,18 @@ async function mapChunks(
   const summarizeChunk = async (index: number): Promise<void> => {
     const chunk = chunks[index];
     try {
-      out[index] = await complete(
-        cfg,
-        [
-          { role: "system", content: CHUNK_SYSTEM },
-          { role: "user", content: chunk.text },
-        ],
-        { temperature: 0.1, maxTokens: chunkTokensFor(cfg) },
+      out[index] = await withRetry(() =>
+        complete(
+          cfg,
+          [
+            { role: "system", content: CHUNK_SYSTEM },
+            { role: "user", content: chunk.text },
+          ],
+          { temperature: 0.1, maxTokens: tuning.chunkTokens },
+        ),
       );
-    } catch (err) {
-      out[index] = `(the slice starting ${formatTimestamp(chunk.start)} could not be processed)`;
-      if (index === 0) throw err;
+    } catch {
+      out[index] = `(the part starting ${formatTimestamp(chunk.start)} could not be processed)`;
     }
     done++;
     onProgress?.(done, chunks.length);
@@ -246,7 +243,7 @@ async function mapChunks(
   };
 
   await Promise.all(
-    Array.from({ length: Math.min(concurrencyFor(cfg), chunks.length) }, () => worker()),
+    Array.from({ length: Math.min(tuning.concurrency, chunks.length) }, () => worker()),
   );
   return out;
 }
@@ -343,8 +340,14 @@ async function synthesize(
   options: PdfOptions,
   slides: SlideItem[],
   cfg: LlmConfig,
+  tuning: Tuning,
 ): Promise<NotesDocument> {
-  const body = chunkNotes.join("\n\n").slice(0, MAX_TRANSCRIPT_CHARS);
+  const joined = chunkNotes.filter(Boolean).join("\n\n");
+  const bodies = [joined.slice(0, MAX_FINAL_BODY_CHARS)];
+  if (joined.length > MAX_FINAL_BODY_CHARS) {
+    bodies.push(joined.slice(0, Math.floor(MAX_FINAL_BODY_CHARS * 0.6)));
+  }
+
   const system = [
     SYSTEM_PROMPT,
     `Write in ${options.language}. Target reader: ${options.audience}. Tone: ${options.tone}.`,
@@ -356,44 +359,53 @@ async function synthesize(
     SCHEMA_HINT,
   ].join(" ");
 
-  const user = [
-    `Video: "${meta.title}" by ${meta.channel}.`,
-    "The transcript was processed in order. Rebuild it into one coherent, de-duplicated document: merge overlapping sections, keep the original order of ideas, and state repeated information once in the most logical place.",
-    "",
-    "Source material:",
-    body,
-    slidesPromptBlock(slides),
-  ].join("\n");
+  let lastError: unknown;
+  for (const body of bodies) {
+    const user = [
+      `Video: "${meta.title}" by ${meta.channel}.`,
+      "The transcript was processed in order. Rebuild it into one coherent, de-duplicated document: merge overlapping sections, keep the original order of ideas, and state repeated information once in the most logical place.",
+      "",
+      "Source material:",
+      body,
+      slidesPromptBlock(slides),
+    ].join("\n");
 
-  const raw = await complete(
-    cfg,
-    [
-      { role: "system", content: system },
-      { role: "user", content: user },
-    ],
-    { temperature: 0.2, maxTokens: finalTokensFor(cfg, options.depth) },
-  );
-
-  const parsed = safeJson<Record<string, unknown>>(raw);
-  if (!parsed) throw new Error("The model did not return valid notes JSON.");
-
-  const sections = normalizeSections(parsed.sections);
-  if (!sections.length) throw new Error("The model returned no sections.");
-
-  return {
-    title: cleanText(parsed.title) || undefined,
-    summary: cleanText(parsed.overview) || cleanText(parsed.summary),
-    keyTakeaways: cleanList(parsed.keyTakeaways, 5),
-    sections,
-    questions: Array.isArray(parsed.questions)
-      ? parsed.questions
-          .filter((q): q is Record<string, unknown> => Boolean(q) && typeof q === "object")
-          .map((q) => ({ q: cleanText(q.q), a: cleanText(q.a) }))
-          .filter((q) => q.q && q.a)
-          .slice(0, 20)
-      : [],
-    excluded: cleanList(parsed.excluded, 10),
-  };
+    try {
+      const raw = await withRetry(
+        () =>
+          complete(
+            cfg,
+            [
+              { role: "system", content: system },
+              { role: "user", content: user },
+            ],
+            { temperature: 0.2, maxTokens: tuning.finalTokens[options.depth] },
+          ),
+        2,
+      );
+      const parsed = safeJson<Record<string, unknown>>(raw);
+      if (!parsed) throw new Error("The model did not return valid JSON.");
+      const sections = normalizeSections(parsed.sections);
+      if (!sections.length) throw new Error("The model returned no sections.");
+      return {
+        title: cleanText(parsed.title) || undefined,
+        summary: cleanText(parsed.overview) || cleanText(parsed.summary),
+        keyTakeaways: cleanList(parsed.keyTakeaways, 5),
+        sections,
+        questions: Array.isArray(parsed.questions)
+          ? parsed.questions
+              .filter((q): q is Record<string, unknown> => Boolean(q) && typeof q === "object")
+              .map((q) => ({ q: cleanText(q.q), a: cleanText(q.a) }))
+              .filter((q) => q.q && q.a)
+              .slice(0, 20)
+          : [],
+        excluded: cleanList(parsed.excluded, 10),
+      };
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("The AI model failed.");
 }
 
 const STOPWORDS = new Set([
@@ -446,9 +458,7 @@ function extractiveNotes(
   const seenHeadings = new Set<string>();
   for (const section of sections) {
     let heading = section.heading;
-    if (seenHeadings.has(heading)) {
-      heading = `${heading} (${formatTimestamp(section.timestamp ?? 0)})`;
-    }
+    if (seenHeadings.has(heading)) heading = `${heading} (${formatTimestamp(section.timestamp ?? 0)})`;
     seenHeadings.add(heading);
     section.heading = heading;
   }
@@ -533,26 +543,34 @@ export async function buildNotes(
     return { notes: fallback(), usedAi: false };
   }
 
-  try {
-    const rawChunks = buildChunks(segments);
-    const totalChars = segments.reduce((sum, s) => sum + s.text.length, 0);
+  const tuning = tuningFor(cfg);
+  const totalChars = segments.reduce((sum, s) => sum + s.text.length, 0);
 
-    if (totalChars <= singlePassCharsFor(cfg)) {
-      onProgress?.("Writing notes (single pass)", 10);
-      const single = rawChunks.map((c) => c.text).join("\n").slice(0, MAX_TRANSCRIPT_CHARS);
-      const notes = await synthesize([single], meta, options, slides, cfg);
-      onProgress?.("Writing notes (single pass)", 100);
+  try {
+    if (totalChars <= tuning.singlePassChars) {
+      onProgress?.("Writing notes", 10);
+      const single = buildChunks(segments, tuning.singlePassChars)
+        .map((c) => c.text)
+        .join("\n")
+        .slice(0, MAX_FINAL_BODY_CHARS);
+      const notes = await synthesize([single], meta, options, slides, cfg, tuning);
+      onProgress?.("Writing notes", 100);
       return { notes, usedAi: true };
     }
 
-    const chunks = mergeIntoFew(rawChunks, maxChunksFor(cfg));
-    onProgress?.(`Structuring ${chunks.length} transcript slices`, 0);
-    const chunkNotes = await mapChunks(chunks, cfg, (done, total) =>
-      onProgress?.(`Structuring ${total} transcript slices`, Math.round((done / total) * 100)),
+    const rawChunks = buildChunks(segments, tuning.chunkChars);
+    const { chunks } = packChunks(rawChunks, tuning);
+
+    onProgress?.(`Reading ${chunks.length} transcript sections`, 0);
+    const chunkNotes = await mapChunks(chunks, cfg, tuning, (done, total) =>
+      onProgress?.(`Reading ${total} transcript sections`, Math.round((done / total) * 100)),
     );
 
+    const usable = chunkNotes.filter((note) => note && !note.startsWith("(the part")).length;
+    if (!usable) throw new Error("Every transcript section failed to process.");
+
     onProgress?.("Assembling final document", 50);
-    const notes = await synthesize(chunkNotes, meta, options, slides, cfg);
+    const notes = await synthesize(chunkNotes, meta, options, slides, cfg, tuning);
     onProgress?.("Assembling final document", 100);
     return { notes, usedAi: true };
   } catch (err) {

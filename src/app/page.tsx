@@ -75,6 +75,25 @@ export default function Home() {
     }
   };
 
+  const handleRetry = async (failedId: string) => {
+    try {
+      const res = await fetch(`/api/jobs/${failedId}/retry`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ llm: toLlmConfig(settings) }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        toast.error(data.error ?? "Could not retry this job.");
+        return;
+      }
+      setJobId(data.id as string);
+      toast.success("Restarted with your saved transcript");
+    } catch {
+      toast.error("Network error while retrying.");
+    }
+  };
+
   const reset = () => {
     setVideo(null);
     setJobId(null);
@@ -166,7 +185,7 @@ export default function Home() {
             ) : null}
 
             {step === "progress" && jobId ? (
-              <ProgressView jobId={jobId} onReset={reset} />
+              <ProgressView jobId={jobId} onReset={reset} onRetry={handleRetry} />
             ) : null}
           </CardContent>
         </Card>

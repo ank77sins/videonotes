@@ -38,6 +38,7 @@ function createDb(): DB {
       pdf_path TEXT,
       slides_count INTEGER NOT NULL DEFAULT 0,
       provider TEXT,
+      segments TEXT,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     );
@@ -48,6 +49,11 @@ function createDb(): DB {
       created_at INTEGER NOT NULL
     );
   `);
+  try {
+    db.exec(`ALTER TABLE jobs ADD COLUMN segments TEXT`);
+  } catch {
+    // column already exists
+  }
   const staleCutoff = Date.now() - STALE_AFTER_MS;
   db.prepare(
     `UPDATE jobs
@@ -84,8 +90,8 @@ export const db: DB = globalForDb.__ytpdfDb ?? createDb();
 if (process.env.NODE_ENV !== "production") globalForDb.__ytpdfDb = db;
 
 const insertStmt = db.prepare(`
-  INSERT INTO jobs (id, url, video_id, title, channel, thumbnail, duration, status, step, progress, message, options, error, pdf_path, slides_count, provider, created_at, updated_at)
-  VALUES (@id, @url, @video_id, @title, @channel, @thumbnail, @duration, @status, @step, @progress, @message, @options, @error, @pdf_path, @slides_count, @provider, @created_at, @updated_at)
+  INSERT INTO jobs (id, url, video_id, title, channel, thumbnail, duration, status, step, progress, message, options, error, pdf_path, slides_count, provider, segments, created_at, updated_at)
+  VALUES (@id, @url, @video_id, @title, @channel, @thumbnail, @duration, @status, @step, @progress, @message, @options, @error, @pdf_path, @slides_count, @provider, @segments, @created_at, @updated_at)
 `);
 
 export function insertJob(job: JobRecord): void {
@@ -106,6 +112,7 @@ export function insertJob(job: JobRecord): void {
     pdf_path: job.pdfPath,
     slides_count: job.slidesCount,
     provider: job.provider,
+    segments: job.segments,
     created_at: job.createdAt,
     updated_at: job.updatedAt,
   });
@@ -186,6 +193,7 @@ export function getJobRow(id: string): JobRecord | undefined {
     pdfPath: (row.pdf_path as string) ?? null,
     slidesCount: (row.slides_count as number) ?? 0,
     provider: (row.provider as string) ?? null,
+    segments: (row.segments as string) ?? null,
     createdAt: row.created_at as number,
     updatedAt: row.updated_at as number,
   };
@@ -212,6 +220,7 @@ export function listJobs(limit = 50): JobRecord[] {
     pdfPath: (row.pdf_path as string) ?? null,
     slidesCount: (row.slides_count as number) ?? 0,
     provider: (row.provider as string) ?? null,
+    segments: (row.segments as string) ?? null,
     createdAt: row.created_at as number,
     updatedAt: row.updated_at as number,
   }));

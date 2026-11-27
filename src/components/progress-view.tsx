@@ -32,10 +32,19 @@ const PHASES = [
   { label: "Done", at: 100 },
 ];
 
-export function ProgressView({ jobId, onReset }: { jobId: string; onReset: () => void }) {
+export function ProgressView({
+  jobId,
+  onReset,
+  onRetry,
+}: {
+  jobId: string;
+  onReset: () => void;
+  onRetry: (id: string) => Promise<void>;
+}) {
   const [job, setJob] = useState<JobView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const [elapsed, setElapsed] = useState(0);
 
   useEffect(() => {
@@ -219,10 +228,34 @@ export function ProgressView({ jobId, onReset }: { jobId: string; onReset: () =>
       {failed ? (
         <div className="space-y-3 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm">
           <p className="text-destructive">{job.error ?? "Something went wrong."}</p>
-          <Button variant="outline" onClick={onReset} className="gap-2">
-            <RotateCcw className="size-4" aria-hidden />
-            Try another video
-          </Button>
+          <p className="text-xs text-muted-foreground">
+            Your transcript is saved, so retrying skips the download step and starts from where it
+            left off.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              onClick={async () => {
+                setRetrying(true);
+                try {
+                  await onRetry(job.id);
+                } finally {
+                  setRetrying(false);
+                }
+              }}
+              disabled={retrying}
+              className="gap-2"
+            >
+              {retrying ? (
+                <Loader2 className="size-4 animate-spin" aria-hidden />
+              ) : (
+                <RotateCcw className="size-4" aria-hidden />
+              )}
+              {retrying ? "Restarting…" : "Try again"}
+            </Button>
+            <Button variant="outline" onClick={onReset} className="gap-2">
+              Try another video
+            </Button>
+          </div>
         </div>
       ) : null}
 

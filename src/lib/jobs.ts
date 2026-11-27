@@ -102,6 +102,7 @@ export function startJob(input: StartJobInput): string {
     pdfPath: null,
     slidesCount: 0,
     provider: input.llm.provider,
+    segments: JSON.stringify(input.segments),
     createdAt: now,
     updatedAt: now,
   };

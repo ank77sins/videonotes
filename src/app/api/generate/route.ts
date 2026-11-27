@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getCachedTranscript } from "@/lib/db";
 import { startJob } from "@/lib/jobs";
 import { DEFAULT_OPTIONS, type LlmConfig, type PdfOptions, type TranscriptSegment, type VideoMeta } from "@/lib/types";
 import { parseVideoId } from "@/lib/youtube/url";
@@ -23,18 +24,20 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false, error: "Invalid request body." }, { status: 400 });
   }
 
-  const segments = Array.isArray(body.segments) ? body.segments : [];
+  const url = body.meta?.url ?? "";
+  const videoId = parseVideoId(url);
+  if (!videoId) {
+    return NextResponse.json({ ok: false, error: "Invalid video reference." }, { status: 400 });
+  }
+
+  const cached = getCachedTranscript<{ segments?: TranscriptSegment[] }>(videoId);
+  const posted = Array.isArray(body.segments) ? body.segments : [];
+  const segments = cached?.segments?.length ? cached.segments : posted;
   if (!segments.length) {
     return NextResponse.json(
       { ok: false, error: "No transcript available. Load a transcript first." },
       { status: 400 },
     );
-  }
-
-  const url = body.meta?.url ?? "";
-  const videoId = parseVideoId(url);
-  if (!videoId) {
-    return NextResponse.json({ ok: false, error: "Invalid video reference." }, { status: 400 });
   }
 
   const meta: VideoMeta = {

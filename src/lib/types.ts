@@ -115,6 +115,7 @@ export interface JobRecord {
   pdfPath: string | null;
   slidesCount: number;
   provider: string | null;
+  segments: string | null;
   createdAt: number;
   updatedAt: number;
 }
