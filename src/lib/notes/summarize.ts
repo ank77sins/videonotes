@@ -13,7 +13,47 @@ import type {
 } from "../types";
 import { formatTimestamp } from "../youtube/url";
 
-const CHUNK_CHARS = 9000;
+interface Tuning {
+  chunkChars: number;
+  maxChunks: number;
+  callChars: number;
+  singlePassChars: number;
+  concurrency: number;
+  chunkTokens: number;
+  finalTokens: Record<PdfOptions["depth"], number>;
+  deadlineMs: number;
+}
+
+const CLOUD_TUNING: Tuning = {
+  chunkChars: 9000,
+  maxChunks: 60,
+  callChars: 26000,
+  singlePassChars: 45000,
+  concurrency: 6,
+  chunkTokens: 1200,
+  finalTokens: { brief: 3500, standard: 6000, detailed: 8000 },
+  deadlineMs: 15 * 60_000,
+};
+
+const LOCAL_TUNING: Tuning = {
+  chunkChars: 6000,
+  maxChunks: 8,
+  callChars: 12000,
+  singlePassChars: 18000,
+  concurrency: 2,
+  chunkTokens: 700,
+  finalTokens: { brief: 1800, standard: 2400, detailed: 3000 },
+  deadlineMs: 40 * 60_000,
+};
+
+function isCloud(cfg: LlmConfig): boolean {
+  return cfg.provider !== "ollama" && cfg.provider !== "none";
+}
+
+function tuningFor(cfg: LlmConfig): Tuning {
+  return isCloud(cfg) ? CLOUD_TUNING : LOCAL_TUNING;
+}
+
 const MAX_TRANSCRIPT_CHARS = 120000;
 
 interface Chunk {
@@ -21,7 +61,7 @@ interface Chunk {
   start: number;
 }
 
-function buildChunks(segments: TranscriptSegment[]): Chunk[] {
+function buildChunks(segments: TranscriptSegment[], size: number): Chunk[] {
   const chunks: Chunk[] = [];
   let buf = "";
   let start = segments[0]?.start ?? 0;
@@ -29,7 +69,7 @@ function buildChunks(segments: TranscriptSegment[]): Chunk[] {
   for (const seg of segments) {
     if (buf.length === 0) start = seg.start;
     buf += `[${formatTimestamp(seg.start)}] ${seg.text}\n`;
-    if (buf.length >= CHUNK_CHARS) {
+    if (buf.length >= size) {
       chunks.push({ text: buf.trim(), start });
       buf = "";
     }
@@ -38,52 +78,59 @@ function buildChunks(segments: TranscriptSegment[]): Chunk[] {
   return chunks;
 }
 
-const LOCAL_MAX_CHUNKS = 8;
-const CLOUD_MAX_CHUNKS = 12;
-const LOCAL_SINGLE_PASS_CHARS = 24000;
-const CLOUD_SINGLE_PASS_CHARS = 90000;
-const LOCAL_CONCURRENCY = 2;
-const CLOUD_CONCURRENCY = 6;
-
-function isCloud(cfg: LlmConfig): boolean {
-  return cfg.provider !== "ollama" && cfg.provider !== "none";
+interface PackResult {
+  chunks: Chunk[];
+  dropped: boolean;
 }
 
-function maxChunksFor(cfg: LlmConfig): number {
-  return isCloud(cfg) ? CLOUD_MAX_CHUNKS : LOCAL_MAX_CHUNKS;
-}
+function packChunks(chunks: Chunk[], tuning: Tuning): PackResult {
+  const total = chunks.reduce((sum, c) => sum + c.text.length, 0);
+  const perChunk = Math.min(
+    tuning.callChars,
+    Math.max(tuning.chunkChars, Math.ceil(total / tuning.maxChunks)),
+  );
 
-function singlePassCharsFor(cfg: LlmConfig): number {
-  return isCloud(cfg) ? CLOUD_SINGLE_PASS_CHARS : LOCAL_SINGLE_PASS_CHARS;
-}
-
-function concurrencyFor(cfg: LlmConfig): number {
-  return isCloud(cfg) ? CLOUD_CONCURRENCY : LOCAL_CONCURRENCY;
-}
-
-function chunkTokensFor(cfg: LlmConfig): number {
-  return isCloud(cfg) ? 1400 : 700;
-}
-
-function finalTokensFor(cfg: LlmConfig, depth: PdfOptions["depth"]): number {
-  const cloud = isCloud(cfg);
-  if (depth === "brief") return cloud ? 3500 : 1800;
-  if (depth === "detailed") return cloud ? 8000 : 3000;
-  return cloud ? 6000 : 2400;
-}
-
-function mergeIntoFew(chunks: Chunk[], maxChunks: number): Chunk[] {
-  if (chunks.length <= maxChunks) return chunks;
-  const per = Math.ceil(chunks.length / maxChunks);
-  const out: Chunk[] = [];
-  for (let i = 0; i < chunks.length; i += per) {
-    const slice = chunks.slice(i, i + per);
-    out.push({
-      text: slice.map((c) => c.text).join("\n"),
-      start: slice[0].start,
-    });
+  const groups: Chunk[] = [];
+  let buf = "";
+  let start = chunks[0]?.start ?? 0;
+  for (const chunk of chunks) {
+    if (!buf.length) start = chunk.start;
+    if (buf.length && buf.length + chunk.text.length > perChunk) {
+      groups.push({ text: buf.trim(), start });
+      buf = chunk.text;
+      start = chunk.start;
+      continue;
+    }
+    buf += `${buf ? "\n" : ""}${chunk.text}`;
   }
-  return out;
+  if (buf.trim()) groups.push({ text: buf.trim(), start });
+
+  if (groups.length <= tuning.maxChunks) return { chunks: groups, dropped: false };
+
+  const sampled: Chunk[] = [];
+  const step = groups.length / tuning.maxChunks;
+  for (let i = 0; i < tuning.maxChunks; i++) {
+    const index = Math.min(groups.length - 1, Math.floor(i * step));
+    sampled.push(groups[index]);
+  }
+  return { chunks: sampled, dropped: true };
+}
+
+function groupByChars(items: string[], budget: number): string[][] {
+  const groups: string[][] = [];
+  let buf: string[] = [];
+  let size = 0;
+  for (const item of items) {
+    if (buf.length && size + item.length > budget) {
+      groups.push(buf);
+      buf = [];
+      size = 0;
+    }
+    buf.push(item);
+    size += item.length;
+  }
+  if (buf.length) groups.push(buf);
+  return groups;
 }
 
 function safeJson<T>(raw: string): T | null {
