@@ -1,0 +1,206 @@
+import type { Masterpack } from "./types";
+import type { NotesBlock, NotesDocument, NotesSection, NotesSubsection } from "../lib/types";
+import { formatTimestamp } from "../lib/youtube/url";
+
+function cleanInline(text: string): string {
+  return text
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/`(.+?)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function parseTimestampTag(line: string): { text: string; timestamp?: number } {
+  const match = /^(.*?)\s*\[(\d{1,2}(?::\d{2}){1,2})(?:\s*-\s*[^\]]+)?\]\s*$/.exec(line.trim());
+  if (!match) return { text: cleanInline(line) };
+  const parts = match[2].split(":").map(Number);
+  let seconds = 0;
+  for (const part of parts) seconds = seconds * 60 + part;
+  return { text: cleanInline(match[1]), timestamp: seconds };
+}
+
+export interface ProseSection {
+  heading: string;
+  timestamp?: number;
+  paragraphs: string[];
+  bullets: string[];
+  subsections: { heading: string; timestamp?: number; bullets: string[] }[];
+}
+
+export function parseProseMarkdown(markdown: string): ProseSection[] {
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  const sections: ProseSection[] = [];
+  let current: ProseSection | null = null;
+  let currentSub: { heading: string; timestamp?: number; bullets: string[] } | null = null;
+  let paragraph: string[] = [];
+  let lastTopBullet: { container: string[]; text: string; timestamp?: number } | null = null;
+
+  const flushParagraph = () => {
+    if (!paragraph.length) return;
+    const text = cleanInline(paragraph.join(" "));
+    paragraph = [];
+    if (!text) return;
+    if (!current) {
+      current = { heading: "Overview", paragraphs: [], bullets: [], subsections: [] };
+      sections.push(current);
+    }
+    if (currentSub) currentSub.bullets.push(text);
+    else current.paragraphs.push(text);
+  };
+
+  for (const raw of lines) {
+    const line = raw.trimEnd();
+    if (!line.trim()) {
+      flushParagraph();
+      continue;
+    }
+
+    const h1 = /^#\s+(.+)$/.exec(line);
+    if (h1) {
+      flushParagraph();
+      continue;
+    }
+
+    const h2 = /^##\s+(.+)$/.exec(line);
+    if (h2) {
+      flushParagraph();
+      const parsed = parseTimestampTag(h2[1]);
+      if (/^key takeaways$/i.test(parsed.text)) {
+        current = { heading: "Key takeaways", paragraphs: [], bullets: [], subsections: [] };
+      } else {
+        current = { heading: parsed.text, timestamp: parsed.timestamp, paragraphs: [], bullets: [], subsections: [] };
+      }
+      currentSub = null;
+      sections.push(current);
+      continue;
+    }
+
+    const h3 = /^###\s+(.+)$/.exec(line);
+    if (h3) {
+      flushParagraph();
+      if (!current) {
+        current = { heading: "Overview", paragraphs: [], bullets: [], subsections: [] };
+        sections.push(current);
+      }
+      const parsed = parseTimestampTag(h3[1]);
+      currentSub = { heading: parsed.text, timestamp: parsed.timestamp, bullets: [] };
+      current.subsections.push(currentSub);
+      continue;
+    }
+
+    const indent = raw.length - raw.trimStart().length;
+    const bullet = /^[-*]\s+(.+)$/.exec(line.trim());
+    if (bullet) {
+      flushParagraph();
+      if (!current) {
+        current = { heading: "Overview", paragraphs: [], bullets: [], subsections: [] };
+        sections.push(current);
+      }
+      const parsedBullet = parseTimestampTag(bullet[1]);
+      const text = parsedBullet.text;
+
+      if (indent >= 2 && currentSub) {
+        currentSub.bullets.push(text);
+        continue;
+      }
+
+      if (indent >= 2 && !currentSub && lastTopBullet) {
+        const container = lastTopBullet.container;
+        const index = container.lastIndexOf(lastTopBullet.text);
+        if (index !== -1) container.splice(index, 1);
+        currentSub = { heading: lastTopBullet.text, timestamp: lastTopBullet.timestamp, bullets: [] };
+        current.subsections.push(currentSub);
+        currentSub.bullets.push(text);
+        continue;
+      }
+
+      currentSub = null;
+      const container = current.bullets;
+      container.push(text);
+      lastTopBullet = { container, text, timestamp: parsedBullet.timestamp };
+      continue;
+    }
+
+    paragraph.push(line.trim());
+  }
+  flushParagraph();
+
+  return sections.filter(
+    (section) => section.paragraphs.length || section.bullets.length || section.subsections.length,
+  );
+}
+
+function proseToNotes(prose: string, mp: Masterpack): NotesDocument {
+  const parsed = parseProseMarkdown(prose);
+  const sections: NotesSection[] = [];
+  let summary = "";
+  const takeaways: string[] = [];
+
+  for (const section of parsed) {
+    if (/^key takeaways$/i.test(section.heading)) {
+      takeaways.push(...section.bullets);
+      continue;
+    }
+
+    const blocks: NotesBlock[] = [];
+    if (section.paragraphs.length) blocks.push({ type: "para", text: section.paragraphs.join("\n\n") });
+
+    const subsections: NotesSubsection[] = section.subsections.map((sub) => ({
+      heading: sub.heading,
+      blocks: [{ type: "bullets", items: sub.bullets }],
+    }));
+
+    if (!summary) summary = section.paragraphs[0] ?? "";
+
+    sections.push({
+      heading: section.heading,
+      timestamp: section.timestamp,
+      bullets: section.bullets,
+      blocks,
+      subsections: subsections.length ? subsections : undefined,
+    });
+  }
+
+  return {
+    title: mp.title,
+    summary: summary || `Study notes for ${mp.title}.`,
+    sections,
+    keyTakeaways: takeaways.length ? takeaways : fallbackTakeaways(mp),
+  };
+}
+
+function fallbackTakeaways(mp: Masterpack): string[] {
+  const points: string[] = [];
+  for (const chapter of mp.outline) {
+    for (const subtopic of chapter.subtopics) {
+      const point = subtopic.keyPoints[0];
+      if (point) points.push(`${subtopic.title}: ${point}`);
+      if (points.length >= 5) return points;
+    }
+  }
+  return points;
+}
+
+export function masterpackToNotes(mp: Masterpack, prose?: string): NotesDocument {
+  if (prose && prose.trim()) {
+    const notes = proseToNotes(prose, mp);
+    if (notes.sections.length) return notes;
+  }
+
+  const sections: NotesSection[] = mp.outline.map((chapter) => ({
+    heading: chapter.chapter,
+    timestamp: chapter.timeRange[0],
+    bullets: [],
+    blocks: chapter.subtopics.flatMap((subtopic) => [
+      { type: "para" as const, text: `${subtopic.title} [${formatTimestamp(subtopic.timeRange[0])}]` },
+      { type: "bullets" as const, items: subtopic.keyPoints },
+    ]),
+  }));
+
+  return {
+    title: mp.title,
+    summary: `Study notes for ${mp.title}. ${mp.outline.length} chapters condensed from ${mp.compression.originalChars.toLocaleString()} characters (${mp.compression.savings} saved before the AI step).`,
+    sections,
+    keyTakeaways: fallbackTakeaways(mp),
+  };
+}

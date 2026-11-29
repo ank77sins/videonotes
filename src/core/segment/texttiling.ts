@@ -92,3 +92,22 @@ export function chaptersFromYouTube(chapters: Chapter[]): Chapter[] {
     .filter((chapter) => chapter.title && chapter.end_time > chapter.start_time)
     .map((chapter) => ({ ...chapter }));
 }
+
+export function timeChapters(blocks: EmbeddedBlock[], maxChapters = 12): Chapter[] {
+  if (!blocks.length) return [];
+  const start = blocks[0].start;
+  const end = blocks[blocks.length - 1].end;
+  const span = Math.max(1, end - start);
+  const targetCount = Math.min(maxChapters, Math.max(1, Math.round(span / 360)));
+  const chunk = span / targetCount;
+
+  const chapters: Chapter[] = [];
+  for (let i = 0; i < targetCount; i++) {
+    const from = start + i * chunk;
+    const to = i === targetCount - 1 ? end : start + (i + 1) * chunk;
+    const inside = blocks.filter((block) => block.start >= from && block.start < to);
+    if (!inside.length) continue;
+    chapters.push({ title: "", start_time: inside[0].start, end_time: inside[inside.length - 1].end });
+  }
+  return chapters.length ? chapters : [{ title: "", start_time: start, end_time: end }];
+}

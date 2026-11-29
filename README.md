@@ -6,6 +6,88 @@ slide screenshots with OCR, and the full transcript.
 Runs **entirely on your own computer**. No account, no cloud, no API key required.
 Your videos, transcripts, and PDFs never leave your machine.
 
+
+---
+
+## Command line (`videonotes`)
+
+The same pipeline is available as a CLI — handy for batches, servers, or scripting.
+
+```bash
+bun run build:cli                 # bundles to dist/cli/index.mjs
+node dist/cli/index.mjs <youtube-url>
+```
+
+Or, once installed globally (`npm i -g .` / `bun link`):
+
+```bash
+videonotes https://www.youtube.com/watch?v=aircAruvnKk
+```
+
+### Options
+
+| Flag | What it does |
+| --- | --- |
+| `--depth brief\|standard\|deep` | How detailed the notes are (default `standard`) |
+| `--lang <code>` | Target language, e.g. `en`, `hi`, `es` |
+| `--out <dir>` | Where to write `masterpack.json`, `masterpack.txt`, `notes.md`, `notes.pdf` |
+| `--dry-run` | Stop after the masterpack; no API call, no PDF |
+| `--force` | Send the masterpack even if it exceeds the token hard limit |
+| `--no-refine` | Skip the optional local LLM title/translation pass |
+| `--resume` | Continue an interrupted job |
+| `--json` | Machine-readable result |
+| `--cookies <file>` | `cookies.txt` for age-restricted videos |
+
+### Commands
+
+```bash
+videonotes config list                     # show settings
+videonotes config set apiKey <key>         # or export INFERBASE_API_KEY
+videonotes config set apiModel <model>     # or export INFERBASE_MODEL
+videonotes config path                     # where config.json lives
+videonotes models                          # pre-download the local Qwen2 model (~1 GB)
+```
+
+### The pipeline
+
+```
+FETCH -> SCRUB -> EMBED -> SEGMENT -> REFINE -> EMIT -> API -> PDF
+```
+
+1. **FETCH** — transcript, metadata, chapters and SponsorBlock ranges in parallel.
+   Music videos and caption-less videos are rejected.
+2. **SCRUB** (~100 ms) — drop sponsors, filler words, duplicate and promo lines.
+3. **EMBED** — `Xenova/all-MiniLM-L6-v2` vectors, batched, cached on disk.
+4. **SEGMENT** — chapter detection (YouTube chapters, else cosine text-tiling) and
+   entity clustering. Every mention of the same entity is merged under one subtopic
+   with all its timestamps — so "the viceroy at 0:45 and again at 51:40" appears once.
+5. **REFINE** (optional) — local `Qwen2-1.5B-Instruct` Q4_K_M rewrites generic titles
+   and translates. Skipped automatically on low memory or with `--no-refine`.
+6. **EMIT** — writes `masterpack.json` and a token-efficient `masterpack.txt`.
+7. **API** — **one** call to your provider, on the masterpack only. Preflight warns
+   above 8,000 tokens and refuses above 16,000 unless `--force`.
+8. **PDF** — rendered locally with pdfkit; every timestamp is a clickable deep link.
+
+### First run
+
+Two models download once into `~/.videonotes`:
+
+| Model | Size | Used for |
+| --- | --- | --- |
+| `Xenova/all-MiniLM-L6-v2` | ~85 MB | Embeddings (segmentation) |
+| `Qwen2-1.5B-Instruct Q4_K_M` | ~1 GB | Optional title/translation refinement |
+
+Everything else is CPU-only. The pipeline uses `cores - 1` threads and pauses between
+batches so your laptop stays responsive.
+
+### CPU safety
+
+- `maxThreads` defaults to `cores - 1`; it never saturates every core.
+- The local LLM is skipped when free memory drops below 2 GB.
+- Set `pauseOnBattery: true` to wait for AC power before the embedding stage.
+- Progress is real: it never jumps more than 5% except at stage boundaries, and the
+  ETA is computed from measured throughput.
+
 ---
 
 ## Quick start

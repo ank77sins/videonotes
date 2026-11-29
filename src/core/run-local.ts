@@ -1,0 +1,74 @@
+import type { Config } from "./config/defaults";
+import type { Depth, EmbeddedBlock, FetchedVideo, Masterpack } from "./types";
+import { scrub } from "./scrub";
+import { embedBlocks } from "./embed/embedder";
+import { readCache, writeCache } from "./embed/cache";
+import { buildOutline } from "./segment/outline-builder";
+import { buildMasterpack, masterpackToText } from "./emit/masterpack";
+import { resolveThreads } from "./config/cpu-guard";
+
+export interface LocalStagesInput {
+  video: FetchedVideo;
+  config: Config;
+  depth: Depth;
+  targetLang: string;
+  useCache?: boolean;
+  onProgress?: (step: string, fraction: number) => void;
+}
+
+export interface LocalStagesResult {
+  masterpack: Masterpack;
+  text: string;
+  notes: string[];
+  embeddedCount: number;
+}
+
+export async function runLocalStages(input: LocalStagesInput): Promise<LocalStagesResult> {
+  const { video, config, depth, targetLang } = input;
+  const notes: string[] = [];
+
+  input.onProgress?.("Cleaning transcript", 0.1);
+  const scrubbed = scrub(video);
+
+  input.onProgress?.("Embedding passages", 0.35);
+  let embedded: EmbeddedBlock[] = [];
+  if (input.useCache !== false) {
+    embedded = readCache(config.cacheDir, video.videoId) ?? [];
+  }
+  if (!embedded.length) {
+    try {
+      embedded = await embedBlocks(scrubbed.blocks, {
+        batchSize: config.batchSize,
+        batchPauseMs: config.batchPauseMs,
+        threads: resolveThreads(config),
+        modelsDir: config.modelsDir,
+      });
+      if (input.useCache !== false) writeCache(config.cacheDir, video.videoId, embedded);
+    } catch (error) {
+      notes.push(
+        `Embeddings unavailable (${error instanceof Error ? error.message : String(error)}); using time-based chapters.`,
+      );
+      embedded = scrubbed.blocks.map((block) => ({ ...block, vector: [] }));
+    }
+  }
+
+  input.onProgress?.("Finding chapters", 0.7);
+  const outline = buildOutline(embedded, video.chapters, depth);
+
+  input.onProgress?.("Assembling masterpack", 0.9);
+  const masterpack = buildMasterpack({
+    video,
+    scrub: scrubbed,
+    outline: outline.chapters,
+    depth,
+    targetLang,
+    passingMentions: outline.passingMentions,
+  });
+
+  return {
+    masterpack,
+    text: masterpackToText(masterpack),
+    notes,
+    embeddedCount: embedded.filter((block) => block.vector.length > 0).length,
+  };
+}

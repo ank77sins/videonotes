@@ -23,7 +23,8 @@ export interface ClusterResult {
 function splitSentences(text: string): string[] {
   return (text.match(/[^.!?]+[.!?]*/g) ?? [text])
     .map((sentence) => sentence.trim())
-    .filter((sentence) => sentence.length >= 25);
+    .filter((sentence) => sentence.length >= 40)
+    .filter((sentence) => sentence.split(/\s+/).length >= 6);
 }
 
 function titleCase(value: string): string {
@@ -75,6 +76,7 @@ export function clusterOutline(
   });
 
   const chapterSubtopics: Map<string, DraftSubtopic>[] = chapters.map(() => new Map());
+  const usedPoints = new Set<string>();
   let passingMentions = 0;
 
   for (const [entity, mentions] of mentionsByEntity) {
@@ -98,12 +100,11 @@ export function clusterOutline(
     }));
 
     const keyPoints: string[] = [];
-    const seenPoints = new Set<string>();
     for (const mention of sorted) {
       for (const sentence of splitSentences(blocks[mention.blockIdx].text)) {
         const key = sentence.toLowerCase().replace(/\s+/g, " ").trim();
-        if (seenPoints.has(key)) continue;
-        seenPoints.add(key);
+        if (usedPoints.has(key)) continue;
+        usedPoints.add(key);
         keyPoints.push(sentence);
         if (keyPoints.length >= keyPointLimit) break;
       }

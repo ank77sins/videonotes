@@ -8,7 +8,7 @@ import { resolveThreads } from "../config/cpu-guard";
 
 export const MODEL_FILE = "qwen2-1.5b-instruct-q4_k_m.gguf";
 export const MODEL_URL =
-  "https://huggingface.co/Qwen/Qwen2-1.5B-Instruct-GGUF/resolve/main/qwen2-1.5b-instruct-q4_k_m.gguf";
+  "https://huggingface.co/Qwen/Qwen2-1.5B-Instruct-GGUF/resolve/main/qwen2-1_5b-instruct-q4_k_m.gguf";
 const MIN_BYTES = 400 * 1024 * 1024;
 
 export class LocalLLMUnavailableError extends Error {

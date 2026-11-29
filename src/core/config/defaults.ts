@@ -10,6 +10,9 @@ export interface Config {
   defaultDepth: Depth;
   defaultTargetLang: string;
   apiKey: string | null;
+  apiProvider: "inferbase" | "custom" | "groq" | "openrouter" | "nvidia" | "gemini" | "none";
+  apiBaseUrl: string | null;
+  apiModel: string | null;
   cacheDir: string;
   modelsDir: string;
   pauseOnBattery: boolean;
@@ -25,6 +28,9 @@ export const DEFAULT_CONFIG: Config = {
   defaultDepth: "standard",
   defaultTargetLang: "en",
   apiKey: null,
+  apiProvider: "inferbase",
+  apiBaseUrl: "https://api.inferbase.ai/v1",
+  apiModel: null,
   cacheDir: cacheDir(),
   modelsDir: modelsDir(),
   pauseOnBattery: false,

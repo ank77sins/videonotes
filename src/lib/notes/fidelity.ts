@@ -1,4 +1,4 @@
-import type { Fidelity } from "../types";
+export type Fidelity = "turbo" | "balanced" | "max";
 
 export interface FidelityProfile {
   label: string;

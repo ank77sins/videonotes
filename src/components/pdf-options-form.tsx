@@ -14,7 +14,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { DEFAULT_OPTIONS, type PdfOptions, type VideoMeta } from "@/lib/types";
-import { FIDELITY } from "@/lib/notes/fidelity";
 import type { LoadedVideo } from "./url-form";
 import { VideoDownloadControl } from "./video-download";
 
@@ -40,7 +39,7 @@ export function PdfOptionsForm({
     coverTitle: video.meta.title,
     audience: "", 
     language: "English",
-    depth: "detailed",
+    depth: "standard",
     tone: "academic",
     style: "study-guide", 
     includeSlides: false,
@@ -209,23 +208,23 @@ export function PdfOptionsForm({
         </div>
 
         <div className={fieldClass}>
-          <Label htmlFor="fidelity">How much detail to keep from the video</Label>
+          <Label htmlFor="depth">How detailed should the notes be?</Label>
           <Select
-            value={options.fidelity}
-            onValueChange={(v) => set("fidelity", v as PdfOptions["fidelity"])}
+            value={options.depth}
+            onValueChange={(v) => set("depth", v as PdfOptions["depth"])}
           >
-            <SelectTrigger id="fidelity">
+            <SelectTrigger id="depth">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="turbo">Turbo — fastest, cheapest</SelectItem>
-              <SelectItem value="balanced">Balanced — recommended</SelectItem>
-              <SelectItem value="max">Max detail — most faithful</SelectItem>
+              <SelectItem value="brief">Brief — 1-2 pages, the essentials</SelectItem>
+              <SelectItem value="standard">Standard — 3-6 pages, recommended</SelectItem>
+              <SelectItem value="detailed">Deep — 8-15 pages, most thorough</SelectItem>
             </SelectContent>
           </Select>
           <p className="text-xs text-muted-foreground">
-            {FIDELITY[options.fidelity].hint} Your device cleans and sorts the whole transcript first, so
-            this only changes how much reaches the AI.
+            Your device cleans, embeds and outlines the whole transcript first. Depth controls how much
+            of that outline is kept, so it also sets the token budget for the single AI formatting call.
           </p>
         </div>
       </div>

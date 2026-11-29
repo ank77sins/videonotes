@@ -58,6 +58,39 @@ export function chaptersFromDescription(description: string, duration: number): 
   return sorted.filter((chapter, index, all) => index === 0 || chapter.end_time > chapter.start_time);
 }
 
+interface OEmbed {
+  title?: string;
+  author_name?: string;
+  thumbnail_url?: string;
+}
+
+async function oembed(videoId: string, timeoutMs: number): Promise<OEmbed | null> {
+  try {
+    const res = await fetch(
+      `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl(videoId))}&format=json`,
+      { signal: AbortSignal.timeout(timeoutMs) },
+    );
+    if (!res.ok) return null;
+    return (await res.json()) as OEmbed;
+  } catch {
+    return null;
+  }
+}
+
+async function oembedFallback(videoId: string, timeoutMs?: number): Promise<VideoMetadata | null> {
+  const data = await oembed(videoId, timeoutMs ?? FALLBACK_TIMEOUT_MS);
+  if (!data?.title) return null;
+  return {
+    title: data.title,
+    channel: data.author_name ?? "Unknown channel",
+    description: "",
+    category: null,
+    thumbnail: data.thumbnail_url ?? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+    duration: 0,
+    chapters: [],
+  };
+}
+
 export async function getMetadata(
   videoId: string,
   options: { timeoutMs?: number } = {},
@@ -69,7 +102,7 @@ export async function getMetadata(
       { noWarnings: true, noPlaylist: true },
       options.timeoutMs ?? FALLBACK_TIMEOUT_MS,
     );
-    if (!raw || typeof raw !== "object") return null;
+    if (!raw || typeof raw !== "object") return oembedFallback(videoId, options.timeoutMs);
 
     const duration = Number(raw.duration) || 0;
     const description = typeof raw.description === "string" ? raw.description : "";
@@ -97,6 +130,6 @@ export async function getMetadata(
       chapters,
     };
   } catch {
-    return null;
+    return oembedFallback(videoId, options.timeoutMs);
   }
 }

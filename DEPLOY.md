@@ -70,3 +70,30 @@ are cleaned on startup automatically.
 
 `GET /api/health` returns `{"ok":true,"status":"healthy"}` — wire this to your
 platform's health check.
+
+---
+
+## CLI on a server
+
+The web app is optional. On a headless box you can run the CLI instead.
+
+```bash
+bun install
+bun run build:cli
+export INFERBASE_API_KEY=...
+export INFERBASE_MODEL=...
+node dist/cli/index.mjs "https://www.youtube.com/watch?v=..." --depth standard --out /data/notes
+```
+
+Outputs land in `--out`: `masterpack.json`, `masterpack.txt`, `notes.md`, `notes.pdf`.
+
+### Resource notes
+
+- **No GPU required.** Everything is CPU-only.
+- **Memory:** the embedding stage needs ~400 MB; the optional local Qwen2 model needs
+  ~2 GB free and is skipped automatically below that.
+- **Disk:** `~/.videonotes` holds the downloaded models (~1.1 GB) and caches.
+  Mount a volume there to avoid re-downloading on redeploy.
+- **Threads:** the pipeline uses `cores - 1`. In containers, set `maxThreads`
+  explicitly if the CPU limit is lower than what the host reports.
+- **No browser.** The PDF is rendered with pdfkit, so no Chromium/Puppeteer is needed.

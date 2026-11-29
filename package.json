@@ -1,6 +1,6 @@
 {
   "name": "ideavo-nextjs",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "engines": {
     "node": ">=20"
@@ -10,7 +10,9 @@
     "build": "next build",
     "start": "next start",
     "setup": "bash setup.sh",
-    "typecheck": "NODE_OPTIONS=--max-old-space-size=1024 tsc --noEmit"
+    "typecheck": "NODE_OPTIONS=--max-old-space-size=1024 tsc --noEmit",
+    "build:cli": "bun build src/cli/index.ts --target node --outfile dist/cli/index.mjs --external node-llama-cpp --external @huggingface/transformers --external onnxruntime-node --external tiktoken --external better-sqlite3 --external sharp --external pdfkit --external youtube-dl-exec --external ffmpeg-static --external fluent-ffmpeg --external bidi-js --external dejavu-fonts-ttf --external @expo-google-fonts/noto-sans-devanagari --external tesseract.js --external @google/genai --external groq-sdk --external ollama && chmod +x dist/cli/index.mjs",
+    "videonotes": "bun src/cli/index.ts"
   },
   "dependencies": {
     "@expo-google-fonts/noto-sans-devanagari": "^0.4.2",
@@ -107,5 +109,12 @@
     "onnxruntime-node",
     "protobufjs",
     "youtube-dl-exec"
+  ],
+  "bin": {
+    "videonotes": "./dist/cli/index.mjs"
+  },
+  "files": [
+    "dist",
+    "README.md"
   ]
 }

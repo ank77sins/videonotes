@@ -119,3 +119,6 @@ $RECYCLE.BIN/
 # generated app data
 data/
 *.traineddata
+
+# CLI build output
+dist/

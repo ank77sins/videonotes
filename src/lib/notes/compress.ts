@@ -1,8 +1,8 @@
-import type { Fidelity, TranscriptSegment } from "../types";
+import type { TranscriptSegment } from "../types";
+export type Fidelity = "turbo" | "balanced" | "max";
 import { formatTimestamp } from "../youtube/url";
 import { FIDELITY } from "./fidelity";
 
-export type { Fidelity };
 
 const STOPWORDS = new Set(
   `a an the and or but if then than that this these those of in on at to for from by with as is are was were be been being it its it's i you he she they we them our your his her their not no so do does did have has had can could would should will just about into over after before more most some such only own same very too also up down out off again further once here there when where why how all any both each few other example examples number numbers point points value values time times thing things stuff video videos part parts lot bit way people going said say know mean right okay actually basically sort kind percent percentage every hours hour day days week weeks month months year years time times people person thing things part parts lot bit video videos channel going want wants need needs make makes made get gets got know think like just really back today show shows let straight first second third last next everyone guys dude bro yeah yep nope stuff because since while although though however therefore thus hence also then than both either whether within without across around during between among under above over`.split(

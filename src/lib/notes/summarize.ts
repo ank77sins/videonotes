@@ -1,5 +1,11 @@
 import { complete, isConfigured } from "../llm";
 import { extractiveKeyPoints } from "../llm/extractive";
+import { loadConfig } from "@/core/config/loader";
+import { runLocalStages, type LocalStagesResult } from "@/core/run-local";
+import { formatMasterpack } from "@/core/api/inferbase-client";
+import { masterpackToNotes } from "@/core/notes-adapter";
+import { detectLanguage } from "@/core/fetch/language-detect";
+import type { FetchedVideo } from "@/core/types";
 import type {
   LlmConfig,
   NotesBlock,
@@ -509,6 +515,81 @@ function notesFromCompressed(
   };
 }
 
+function mapDepth(depth: PdfOptions["depth"]): "brief" | "standard" | "deep" {
+  if (depth === "detailed") return "deep";
+  if (depth === "brief") return "brief";
+  return "standard";
+}
+
+const LANGUAGE_CODES: Record<string, string> = {
+  english: "en",
+  hindi: "hi",
+  spanish: "es",
+  french: "fr",
+  german: "de",
+  portuguese: "pt",
+  arabic: "ar",
+  chinese: "zh",
+  japanese: "ja",
+  korean: "ko",
+  russian: "ru",
+  tamil: "ta",
+  telugu: "te",
+  bengali: "bn",
+  marathi: "mr",
+  urdu: "ur",
+};
+
+function languageCode(language: string | undefined): string {
+  const value = (language ?? "").trim();
+  if (!value) return "en";
+  if (/^[a-z]{2}$/i.test(value)) return value.toLowerCase();
+  return LANGUAGE_CODES[value.toLowerCase()] ?? "en";
+}
+
+function coreProvider(cfg: LlmConfig): "inferbase" | "custom" | "groq" | "openrouter" | "nvidia" | "gemini" | "none" {
+  switch (cfg.provider) {
+    case "groq":
+    case "openrouter":
+    case "nvidia":
+    case "gemini":
+      return cfg.provider;
+    case "custom":
+      return "custom";
+    default:
+      return "none";
+  }
+}
+
+function toFetchedVideo(segments: TranscriptSegment[], meta: VideoMeta): FetchedVideo {
+  const text = segments.map((segment) => segment.text).join(" ");
+  const duration =
+    meta.durationSeconds && meta.durationSeconds > 0
+      ? meta.durationSeconds
+      : segments.reduce((max, segment) => Math.max(max, segment.start + segment.duration), 0);
+  return {
+    videoId: meta.videoId,
+    url: meta.url,
+    title: meta.title,
+    channel: meta.channel,
+    description: "",
+    category: null,
+    thumbnail: meta.thumbnail,
+    duration,
+    chapters: [],
+    segments: segments.map((segment) => ({ start: segment.start, dur: segment.duration, text: segment.text })),
+    sourceLang: detectLanguage(text),
+    sponsorRanges: [],
+  };
+}
+
+function slidesSection(slides: SlideItem[]): NotesSection | null {
+  const described = slides.filter((slide) => slide.caption || slide.ocrText);
+  if (!described.length) return null;
+  const items = described.map((slide) => `[${formatTimestamp(slide.timestamp)}] ${slide.caption || slide.ocrText}`);
+  return { heading: "Slides & visuals", bullets: items, blocks: [{ type: "bullets", items }] };
+}
+
 export async function buildNotes(
   segments: TranscriptSegment[],
   meta: VideoMeta,
@@ -517,59 +598,94 @@ export async function buildNotes(
   cfg: LlmConfig,
   onProgress?: (step: string, pct: number) => void,
 ): Promise<{ notes: NotesDocument; usedAi: boolean }> {
-  onProgress?.("Cleaning transcript on this device", 4);
+  onProgress?.("Preparing the transcript on this device", 4);
 
-  let compressed: CompressedTranscript;
+  const depth = mapDepth(options.depth);
+  const targetLang = languageCode(options.language);
+  const config = loadConfig({
+    apiKey: cfg.apiKey ?? null,
+    apiProvider: coreProvider(cfg),
+    apiBaseUrl: cfg.baseUrl ?? null,
+    apiModel: cfg.model ?? null,
+    enableLocalLLM: false,
+    defaultDepth: depth,
+    defaultTargetLang: targetLang,
+  });
+
+  const video = toFetchedVideo(segments, meta);
+
+  let local: LocalStagesResult;
   try {
-    compressed = compressTranscript(segments, { fidelity: options.fidelity });
-  } catch (err) {
-    const reason = err instanceof Error ? err.message : "Local cleaning failed.";
-    return { notes: { ...notesFromCompressed({ topics: [], takeaways: [], facts: [], stats: {
-      segments: segments.length, originalChars: 0, cleanChars: 0, digestChars: 0,
-      sentences: 0, removedFiller: 0, removedDuplicates: 0, removedSponsor: 0, topics: 0, ms: 0,
-    } }, meta, options, slides, segments), warning: reason }, usedAi: false };
+    local = await runLocalStages({
+      video,
+      config,
+      depth,
+      targetLang,
+      onProgress: (step, fraction) => onProgress?.(step, Math.round(4 + fraction * 62)),
+    });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "Local preparation failed.";
+    return {
+      notes: {
+        ...notesFromCompressed(
+          {
+            topics: [],
+            takeaways: [],
+            facts: [],
+            stats: {
+              segments: segments.length,
+              originalChars: 0,
+              cleanChars: 0,
+              digestChars: 0,
+              sentences: 0,
+              removedFiller: 0,
+              removedDuplicates: 0,
+              removedSponsor: 0,
+              topics: 0,
+              ms: 0,
+            },
+          },
+          meta,
+          options,
+          slides,
+          segments,
+        ),
+        warning: reason,
+      },
+      usedAi: false,
+    };
   }
 
-  const pct = compressed.stats.originalChars
-    ? Math.round((compressed.stats.digestChars / compressed.stats.originalChars) * 100)
-    : 100;
-  onProgress?.(
-    `Cleaned ${compressed.stats.originalChars.toLocaleString()} chars into a ${compressed.stats.digestChars.toLocaleString()}-char digest (${pct}%)`,
-    30,
-  );
+  for (const note of local.notes) onProgress?.(note, 66);
 
-  if (!isConfigured(cfg)) {
-    onProgress?.("Building notes from the local digest", 100);
-    return { notes: notesFromCompressed(compressed, meta, options, slides, segments), usedAi: false };
+  const buildLocalNotes = (): NotesDocument => {
+    const notes = masterpackToNotes(local.masterpack);
+    const section = slidesSection(slides);
+    if (section) notes.sections.push(section);
+    return notes;
+  };
+
+  if (!isConfigured(cfg) || coreProvider(cfg) === "none") {
+    onProgress?.("Building notes from the local masterpack", 100);
+    return { notes: buildLocalNotes(), usedAi: false };
   }
 
-  const cloud = isCloud(cfg);
-  const digestFidelity = cloud || options.fidelity !== "max" ? options.fidelity : "balanced";
-  const digest = renderDigest(compressed, digestFidelity);
-  const passes = splitDigest(digest, cloud ? CLOUD_PASS_CHARS : LOCAL_PASS_CHARS);
-  const maxTokens = FINAL_TOKENS[cloud ? "cloud" : "local"][options.depth];
-  const slideBlock = slidesPromptBlock(slides);
-
   try {
-    const partials: NotesDocument[] = [];
-    for (let i = 0; i < passes.length; i++) {
-      onProgress?.(
-        passes.length > 1 ? `Writing document (part ${i + 1} of ${passes.length})` : "Writing document",
-        30 + Math.round(((i + 1) / passes.length) * 65),
-      );
-      const extra = i === passes.length - 1 ? slideBlock : "";
-      const partial = await callMaster(passes[i], meta, options, cfg, maxTokens, {
-        index: i,
-        total: passes.length,
-      }, extra);
-      partials.push(partial);
-    }
-
-    onProgress?.("Finalising document", 98);
-    return { notes: mergePartials(partials), usedAi: true };
-  } catch (err) {
-    onProgress?.("Falling back to the local digest", 100);
-    const reason = err instanceof Error ? err.message : "The AI model failed.";
-    return { notes: { ...notesFromCompressed(compressed, meta, options, slides, segments), warning: reason }, usedAi: false };
+    onProgress?.("Formatting the masterpack (one API call)", 72);
+    const result = await formatMasterpack({
+      config,
+      masterpack: local.masterpack,
+      text: local.text,
+      depth,
+      targetLang,
+    });
+    onProgress?.("Laying out the document", 98);
+    const notes = masterpackToNotes(local.masterpack, result.prose);
+    const section = slidesSection(slides);
+    if (section) notes.sections.push(section);
+    return { notes, usedAi: true };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "The AI model failed.";
+    return { notes: { ...buildLocalNotes(), warning: reason }, usedAi: false };
   }
 }

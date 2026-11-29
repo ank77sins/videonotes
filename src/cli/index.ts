@@ -1,0 +1,187 @@
+#!/usr/bin/env node
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { ArgsError, HELP_TEXT, parseArgs } from "./args";
+import { loadConfig, writeDefaultConfig } from "../core/config/loader";
+import { configPath } from "../core/config/paths";
+import type { Config } from "../core/config/defaults";
+import { runPipeline } from "../core/pipeline";
+import { ensureModel, MODEL_FILE, modelPath } from "../core/local-llm/model-loader";
+import { formatEta } from "../core/job/progress";
+
+const VERSION = "0.2.0";
+
+const SECRET_KEYS = new Set(["apiKey"]);
+
+function envOverrides(): Partial<Config> {
+  const overrides: Partial<Config> = {};
+  if (process.env.INFERBASE_API_KEY) overrides.apiKey = process.env.INFERBASE_API_KEY;
+  if (process.env.INFERBASE_BASE_URL) overrides.apiBaseUrl = process.env.INFERBASE_BASE_URL;
+  if (process.env.INFERBASE_MODEL) overrides.apiModel = process.env.INFERBASE_MODEL;
+  if (process.env.VIDEONOTES_DEPTH === "brief" || process.env.VIDEONOTES_DEPTH === "standard" || process.env.VIDEONOTES_DEPTH === "deep") {
+    overrides.defaultDepth = process.env.VIDEONOTES_DEPTH;
+  }
+  return overrides;
+}
+
+function maskSecret(key: string, value: unknown): unknown {
+  if (!SECRET_KEYS.has(key)) return value;
+  if (typeof value !== "string" || !value) return value;
+  return `${value.slice(0, 4)}…${value.slice(-4)}`;
+}
+
+function runConfig(action: string | undefined, key?: string, value?: string): number {
+  const file = writeDefaultConfig();
+  if (action === "path") {
+    console.log(file);
+    return 0;
+  }
+  if (action === "list" || !action) {
+    const config = loadConfig();
+    for (const [k, v] of Object.entries(config)) {
+      console.log(`${k}: ${JSON.stringify(maskSecret(k, v))}`);
+    }
+    return 0;
+  }
+  if (action === "get") {
+    if (!key) throw new ArgsError("config get needs a key.");
+    const config = loadConfig() as unknown as Record<string, unknown>;
+    if (!(key in config)) throw new ArgsError(`Unknown config key: ${key}`);
+    console.log(JSON.stringify(maskSecret(key, config[key])));
+    return 0;
+  }
+  if (action === "set") {
+    if (!key || value === undefined) throw new ArgsError("config set needs a key and a value.");
+    const defaults = loadConfig() as unknown as Record<string, unknown>;
+    if (!(key in defaults)) throw new ArgsError(`Unknown config key: ${key}`);
+    let parsed: unknown = value;
+    if (/^-?\d+$/.test(value)) parsed = Number(value);
+    else if (value === "true") parsed = true;
+    else if (value === "false") parsed = false;
+    else if (value === "null") parsed = null;
+
+    let stored: Record<string, unknown> = {};
+    if (existsSync(configPath())) {
+      try {
+        stored = JSON.parse(readFileSync(configPath(), "utf8")) as Record<string, unknown>;
+      } catch {
+        stored = {};
+      }
+    }
+    stored[key] = parsed;
+    writeFileSync(configPath(), `${JSON.stringify(stored, null, 2)}\n`, "utf8");
+    console.log(`Set ${key}.`);
+    return 0;
+  }
+  throw new ArgsError(`Unknown config action: ${action}`);
+}
+
+async function runModels(): Promise<number> {
+  const config = loadConfig(envOverrides());
+  const target = modelPath(config);
+  if (existsSync(target)) {
+    console.log(`Model already present: ${target}`);
+    return 0;
+  }
+  console.log(`Downloading ${MODEL_FILE} to ${config.modelsDir} ...`);
+  let lastPct = -1;
+  await ensureModel(config, (received, total) => {
+    if (!total) return;
+    const pct = Math.floor((received / total) * 100);
+    if (pct !== lastPct && pct % 5 === 0) {
+      lastPct = pct;
+      process.stdout.write(`\r  ${pct}% (${(received / 1e6).toFixed(0)} / ${(total / 1e6).toFixed(0)} MB)`);
+    }
+  });
+  process.stdout.write("\n");
+  console.log(`Done: ${target}`);
+  return 0;
+}
+
+function printProgress(info: { stage: string; overallPct: number; etaSeconds: number | null }): void {
+  const bar = "█".repeat(Math.round(info.overallPct / 4)).padEnd(25, "·");
+  const eta = info.overallPct >= 100 ? "done" : formatEta(info.etaSeconds);
+  process.stdout.write(`\r${bar} ${String(Math.round(info.overallPct)).padStart(3)}%  ${info.stage.padEnd(8)} ${eta}   `);
+}
+
+async function runJob(parsed: ReturnType<typeof parseArgs>): Promise<number> {
+  if (!parsed.url) throw new ArgsError("Give me a YouTube URL. Try `videonotes --help`.");
+
+  const config = loadConfig(envOverrides());
+  const isTty = process.stdout.isTTY;
+
+  const result = await runPipeline(config, {
+    url: parsed.url,
+    depth: parsed.depth,
+    targetLang: parsed.lang,
+    dryRun: parsed.dryRun,
+    force: parsed.force,
+    noRefine: parsed.noRefine,
+    outputDir: parsed.out,
+    cookiesPath: parsed.cookies,
+    resume: parsed.resume,
+    onLog: isTty && !parsed.json ? (message) => process.stderr.write(`\r${" ".repeat(70)}\r${message}\n`) : undefined,
+    onProgress: isTty && !parsed.json ? printProgress : undefined,
+  });
+
+  if (isTty && !parsed.json) process.stdout.write("\n");
+
+  if (parsed.json) {
+    console.log(
+      JSON.stringify(
+        {
+          jobDir: result.jobDir,
+          masterpack: result.masterpackPath,
+          masterpackText: result.masterpackTextPath,
+          prose: result.prosePath ?? null,
+          pdf: result.pdfPath ?? null,
+          stages: result.job.stages,
+          notes: result.notes,
+        },
+        null,
+        2,
+      ),
+    );
+    return 0;
+  }
+
+  console.log(`\nDone.`);
+  console.log(`  Masterpack : ${result.masterpackPath}`);
+  console.log(`  Masterpack : ${result.masterpackTextPath} (what the API saw)`);
+  if (result.prosePath) console.log(`  Notes      : ${result.prosePath}`);
+  if (result.pdfPath) console.log(`  PDF        : ${result.pdfPath}`);
+  for (const note of result.notes) console.log(`  Note       : ${note}`);
+  if (parsed.dryRun) console.log(`  (--dry-run: API and PDF were skipped)`);
+  return 0;
+}
+
+async function main(): Promise<number> {
+  const parsed = parseArgs(process.argv.slice(2));
+
+  if (parsed.command === "help") {
+    console.log(HELP_TEXT);
+    return 0;
+  }
+  if (parsed.command === "version") {
+    console.log(VERSION);
+    return 0;
+  }
+  if (parsed.command === "config") {
+    return runConfig(parsed.configAction, parsed.configKey, parsed.configValue);
+  }
+  if (parsed.command === "models") {
+    return runModels();
+  }
+  return runJob(parsed);
+}
+
+main()
+  .then((code) => process.exit(code))
+  .catch((error) => {
+    if (error instanceof ArgsError) {
+      process.stderr.write(`\n${error.message}\n`);
+      process.exit(2);
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`\nError: ${message}\n`);
+    process.exit(1);
+  });
