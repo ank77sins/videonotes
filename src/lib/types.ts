@@ -17,10 +17,12 @@ export interface LlmConfig {
 export type NotesStyle = "notes" | "outline" | "study-guide" | "qa";
 export type Depth = "brief" | "standard" | "detailed";
 export type Tone = "neutral" | "academic" | "casual" | "professional";
+export type Fidelity = "turbo" | "balanced" | "max";
 
 export interface PdfOptions {
   audience: string;
   depth: Depth;
+  fidelity: Fidelity;
   language: string;
   tone: Tone;
   includeSlides: boolean;
@@ -34,6 +36,7 @@ export interface PdfOptions {
 export const DEFAULT_OPTIONS: PdfOptions = {
   audience: "General learners",
   depth: "standard",
+  fidelity: "balanced",
   language: "English",
   tone: "neutral",
   includeSlides: false,

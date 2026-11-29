@@ -88,6 +88,14 @@ async function postJson(
   }
   if (!res.ok) {
     const text = await res.text().catch(() => "");
+    if (res.status === 429) {
+      const retryAfter = Number(res.headers.get("retry-after") ?? "");
+      const wait = Number.isFinite(retryAfter) && retryAfter > 0 ? ` Retry after ${Math.round(retryAfter)}s.` : "";
+      throw new Error(
+        `Rate limited by the provider (429): too many requests.${wait} ` +
+          `The app will back off and retry automatically.`,
+      );
+    }
     throw new Error(`LLM request failed (${res.status}): ${text.slice(0, 300)}`);
   }
   return res.json();

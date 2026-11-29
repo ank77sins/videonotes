@@ -14,6 +14,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { DEFAULT_OPTIONS, type PdfOptions, type VideoMeta } from "@/lib/types";
+import { FIDELITY } from "@/lib/notes/compress";
 import type { LoadedVideo } from "./url-form";
 import { VideoDownloadControl } from "./video-download";
 
@@ -111,6 +112,24 @@ export function PdfOptionsForm({
               <SelectItem value="detailed">Detailed</SelectItem>
             </SelectContent>
           </Select>
+        </div>
+
+        <div className={fieldClass}>
+          <Label htmlFor="fidelity">Detail from the video</Label>
+          <Select
+            value={options.fidelity}
+            onValueChange={(v) => set("fidelity", v as PdfOptions["fidelity"])}
+          >
+            <SelectTrigger id="fidelity">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="turbo">Turbo — fastest, cheapest</SelectItem>
+              <SelectItem value="balanced">Balanced — recommended</SelectItem>
+              <SelectItem value="max">Max detail — most faithful</SelectItem>
+            </SelectContent>
+          </Select>
+          <p className="text-xs text-muted-foreground">{FIDELITY[options.fidelity].hint}</p>
         </div>
 
         <div className={fieldClass}>
