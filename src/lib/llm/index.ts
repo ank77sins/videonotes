@@ -59,7 +59,7 @@ function assertConfigured(cfg: LlmConfig) {
   }
 }
 
-const DEFAULT_TIMEOUT_MS = 180_000;
+const DEFAULT_TIMEOUT_MS = 600_000;
 
 async function postJson(
   url: string,
@@ -103,7 +103,7 @@ async function postJson(
 
 function timeoutFor(cfg: LlmConfig, maxTokens: number): number {
   if (cfg.provider === "ollama") {
-    return Math.max(300_000, maxTokens * 120);
+    return Math.max(600_000, maxTokens * 120);
   }
   return DEFAULT_TIMEOUT_MS;
 }
@@ -152,7 +152,7 @@ export async function complete(
   }
 
   if (cfg.provider === "ollama") {
-    const base = (cfg.baseUrl || "http://localhost:11434").replace(/\/$/, "");
+   const base = (cfg.baseUrl || "http://127.0.0.1:11434").replace(/\/$/, "").replace("://localhost:", "://127.0.0.1:");
 
     let ollamaModel = model;
     if (!cfg.model?.trim()) {

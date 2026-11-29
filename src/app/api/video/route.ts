@@ -88,7 +88,14 @@ export async function POST(req: Request) {
       }
     }
 
-    const meta = await fetchMetadata(videoId, cookies?.path);
+    const meta: VideoMeta =
+      (await fetchMetadata(videoId, cookies?.path)) ?? {
+        videoId,
+        title: `YouTube video ${videoId}`,
+        channel: "Unknown channel",
+        thumbnail: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+        url: `https://www.youtube.com/watch?v=${videoId}`,
+      };
 
     if (body.manualTranscript?.trim()) {
       const segments = manualToSegments(body.manualTranscript);

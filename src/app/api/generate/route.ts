@@ -25,14 +25,17 @@ export async function POST(req: Request) {
   }
 
   const url = body.meta?.url ?? "";
-  const videoId = parseVideoId(url);
+  const fromUrl = parseVideoId(url);
+  const posted = body.meta?.videoId ?? "";
+  const videoId =
+    fromUrl ?? (/^[a-zA-Z0-9_-]{11}$/.test(posted) ? posted : null);
   if (!videoId) {
     return NextResponse.json({ ok: false, error: "Invalid video reference." }, { status: 400 });
   }
 
   const cached = getCachedTranscript<{ segments?: TranscriptSegment[] }>(videoId);
-  const posted = Array.isArray(body.segments) ? body.segments : [];
-  const segments = cached?.segments?.length ? cached.segments : posted;
+  const postedSegments = Array.isArray(body.segments) ? body.segments : [];
+  const segments = cached?.segments?.length ? cached.segments : postedSegments;
   if (!segments.length) {
     return NextResponse.json(
       { ok: false, error: "No transcript available. Load a transcript first." },

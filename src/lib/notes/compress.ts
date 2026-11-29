@@ -1,51 +1,8 @@
 import type { Fidelity, TranscriptSegment } from "../types";
 import { formatTimestamp } from "../youtube/url";
+import { FIDELITY } from "./fidelity";
 
 export type { Fidelity };
-
-export interface FidelityProfile {
-  label: string;
-  hint: string;
-  maxTopics: number;
-  pointsPerTopic: number;
-  factsPerTopic: number;
-  takeaways: number;
-  digestChars: number;
-}
-
-export const FIDELITY: Record<Fidelity, FidelityProfile> = {
-  turbo: {
-    label: "Turbo",
-    hint: "Fastest and cheapest. One API call. Best for very long videos and free API tiers.",
-    maxTopics: 20,
-    pointsPerTopic: 5,
-    factsPerTopic: 6,
-    takeaways: 5,
-    digestChars: 45_000,
-  },
-  balanced: {
-    label: "Balanced",
-    hint: "Default. Keeps most detail while staying safe on free tiers.",
-    maxTopics: 45,
-    pointsPerTopic: 8,
-    factsPerTopic: 10,
-    takeaways: 6,
-    digestChars: 120_000,
-  },
-  max: {
-    label: "Max detail",
-    hint: "Most faithful. Uses more tokens and time, still a fraction of the raw transcript.",
-    maxTopics: 90,
-    pointsPerTopic: 12,
-    factsPerTopic: 14,
-    takeaways: 8,
-    digestChars: 260_000,
-  },
-};
-
-export function isFidelity(value: unknown): value is Fidelity {
-  return value === "turbo" || value === "balanced" || value === "max";
-}
 
 const STOPWORDS = new Set(
   `a an the and or but if then than that this these those of in on at to for from by with as is are was were be been being it its it's i you he she they we them our your his her their not no so do does did have has had can could would should will just about into over after before more most some such only own same very too also up down out off again further once here there when where why how all any both each few other example examples number numbers point points value values time times thing things stuff video videos part parts lot bit way people going said say know mean right okay actually basically sort kind percent percentage`.split(

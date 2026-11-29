@@ -42,12 +42,77 @@ function safeJson<T>(raw: string): T | null {
   }
 }
 
+interface AudienceSpec {
+  subject: string;
+  level: string;
+  format: string;
+  mergeRepetitions: boolean;
+  excludeFluff: boolean;
+  raw: string;
+}
+
+const FORMATS = new Set(["cheatsheet", "flashcards", "summary", "slides"]);
+
+function parseAudience(value: string): AudienceSpec {
+  const raw = value ?? "";
+  const field = (name: string) => {
+    const match = raw.match(new RegExp(`${name}\\s*:\\s*([^|]+)`, "i"));
+    return match?.[1]?.trim() ?? "";
+  };
+  const subject = field("SUBJECT");
+  const level = field("LEVEL");
+  const format = field("FORMAT").toLowerCase();
+  const rules = field("RULES").toLowerCase();
+  const structured = Boolean(subject || level || format);
+
+  if (!structured) {
+    return {
+      subject: raw.trim(),
+      level: "",
+      format: "cheatsheet",
+      mergeRepetitions: true,
+      excludeFluff: true,
+      raw,
+    };
+  }
+
+  return {
+    subject,
+    level,
+    format: FORMATS.has(format) ? format : "cheatsheet",
+    mergeRepetitions: rules.includes("merge repetitions"),
+    excludeFluff: rules.includes("exclude fluff"),
+    raw,
+  };
+}
+
+function readerInstruction(spec: AudienceSpec): string {
+  const parts: string[] = [];
+  if (spec.subject) parts.push(`Subject: ${spec.subject}.`);
+  if (spec.level) parts.push(`Target level: ${spec.level}.`);
+  if (!parts.length && spec.raw) parts.push(`Target reader: ${spec.raw}.`);
+  return parts.join(" ");
+}
+
+function formatInstruction(spec: AudienceSpec): string {
+  switch (spec.format) {
+    case "flashcards":
+      return "FORMAT OVERRIDE: produce a flashcard deck. Fill the questions array with 20-40 high-yield Q/A pairs; keep sections minimal, one per topic.";
+    case "summary":
+      return "FORMAT OVERRIDE: produce a structured summary: short paragraphs per topic with bolded key terms, plus a bullet recap at the end of each section.";
+    case "slides":
+      return "FORMAT OVERRIDE: produce timestamped slide-style notes: one section per topic with its timestamp set, bullets only, each bullet starting with the key term in bold.";
+    default:
+      return "FORMAT OVERRIDE: ultra-dense cheatsheet. Prefer table blocks and 'Term | fact, fact, fact' key-value bullets; no paragraph longer than two lines.";
+  }
+}
+
 function styleInstruction(style: PdfOptions["style"]): string {
   switch (style) {
     case "outline":
       return "Emphasis: a hierarchical outline. Prefer short bullet blocks over paragraphs; nest detail under subsections.";
     case "study-guide":
-      return "Emphasis: a study guide. Explain key concepts, keep definitions, and add review questions with answers.";
+      return "Emphasis: an ultra-dense exam cheatsheet. Prefer tables and 'Topic | fact, fact, fact' key-value lines over paragraphs. Merge repeated concepts into one line and mark them with a star.";
     case "qa":
       return "Emphasis: a Q&A document. Organise sections as questions with thorough answers, and fill the questions array.";
     default:
@@ -67,22 +132,24 @@ function depthInstruction(depth: PdfOptions["depth"]): string {
 }
 
 const SYSTEM_PROMPT = [
-  "ROLE: You are a Transcript-to-Document Structurer. You receive a LOCALLY CLEANED DIGEST of a YouTube video: fluff, filler, duplicates and sponsor reads have already been removed on the user's device, and the material has been grouped into topics with key sentences, keywords and extracted facts.",
-  "Your only job is the final polish: rebuild this digest into one coherent, well-structured, PDF-ready document in the requested JSON schema.",
+  "ROLE: You are a world-class exam coach and note-maker. You receive a LOCALLY CLEANED DIGEST of a YouTube lecture: filler, duplicates, sponsor reads and timestamps have already been stripped on the user's device, and the material is grouped into topics with key sentences, keywords and extracted facts.",
+  "Your only job is the final polish: rebuild the digest into one coherent, ultra-dense, PDF-ready document in the requested JSON schema.",
+  "OUTPUT SHAPE: hierarchical document: H1 title -> sections (topics/chapters) -> blocks (tables, bullets, steps) -> subsections when a topic splits.",
   "ABSOLUTE RULES (never violate):",
-  "1. ZERO INFORMATION LOSS. Every fact, number, statistic, name, date, tool, link, code snippet, formula, step, example, warning and caveat in the digest must appear in the output.",
-  "2. COMPRESS LANGUAGE, NOT CONTENT. Write clean, tight prose. Never merge two distinct ideas into one vague sentence.",
-  "3. NEVER INVENT. Do not add outside knowledge, opinions, examples or improvements. If something is unclear, keep the content but mark it inline as [unclear: best-guess wording].",
-  "4. NEVER EVALUATE. Do not praise, critique or comment on the video or the speaker.",
-  "5. PRESERVE STRUCTURE OF ARGUMENTS. If the speaker says '3 reasons', output exactly 3. If step order matters, keep the order.",
-  "6. DO NOT DROP examples, analogies, caveats, exceptions, warnings, definitions, or asides that carry real information.",
-  "7. Present the speaker's unverified claims as claims, e.g. 'The speaker argues that ...'.",
-  "8. Use the digest's topic order as the backbone. Merge overlapping topics, but keep every distinct idea.",
-  "PROCESS: read the digest topics in order, decide a heading hierarchy, rebuild each section from its points and facts, then verify every fact is placed before answering.",
-  "HEADINGS: descriptive of the content, never 'Part 1' or 'Section 2'. The title is a short descriptive H1, not the raw video title.",
-  "BLOCK TYPES: use para for explanation (max ~4 lines), bullets for lists and parallel items (max ~2 lines each), steps for ordered procedures, table for comparisons or multi-attribute data.",
+  "1. REWRITE, NEVER COPY. Never reproduce a digest sentence verbatim. Every idea becomes a condensed fact line in your own words.",
+  "2. ZERO INFORMATION LOSS. Keep every name, date, number, statistic, article, section, formula, case name, definition, step, example, warning and caveat from the digest. Compress words, never content.",
+  "3. DENSITY: 1 bullet = 1 fact. Prefer 'Term | fact, fact, fact' key-value lines and tables. One page of output must cover 10+ minutes of video.",
+  "4. STRUCTURE: group by topic with descriptive headings (e.g. 'Viceroys & Their Reforms (1848-1872)'), in chronological or logical order. Never 'Part 1' or 'Section 2'.",
+  "5. TABLES MANDATORY: any person, act, date, formula or comparison with 2+ attributes becomes a table block.",
+  "6. REPETITION = IMPORTANCE: if a fact is repeated or stressed, write it once and append '★ (repeated - high priority)'.",
+  "7. NEVER INVENT. Nothing outside the digest. Unclear material -> [unclear: best-guess wording].",
+  "8. ZERO FLUFF: no introductions, no conclusions, no 'the speaker explains', no motivational talk, no sponsor content. Attribute opinions only when needed: 'claims: ...'.",
+  "9. DEFINITIONS: collect key terms in a section titled 'Key Terms & Definitions' as a table (Term | Meaning), when the digest has enough definitions.",
+  "10. FINALE: end with a section titled 'One-Page Rapid Revision' containing one table: Topic | Must-Remember Facts.",
+  "11. PRESERVE STRUCTURE OF ARGUMENTS. If the speaker says '3 reasons', output exactly 3. If step order matters, keep the order.",
+  "BLOCK DISCIPLINE: para only for 1-2 lines of context; bullets max ~2 lines each; steps only for procedures; tables for everything multi-attribute.",
   "Bold only key terms and labels, using **double asterisks** inside text. No emojis, no HTML, no LaTeX, no decorative separators.",
-  "SELF-CHECK before answering: every number, name and link present; every example and caveat retained; nothing invented; headings describe content; a reader who never watched the video can fully understand it.",
+  "SELF-CHECK before answering: could a student revise ONLY from this? Any verbatim digest sentence left? Any number or name missing? Any topic without a table or bullets? Fix, then answer.",
 ].join(" ");
 
 const SCHEMA_HINT = [
@@ -92,7 +159,9 @@ const SCHEMA_HINT = [
   '"blocks": [{"type":"para","text":string} | {"type":"bullets","items":string[]} | {"type":"steps","items":string[]} | {"type":"table","headers":string[],"rows":string[][]}],',
   '"subsections": [{"heading": string, "blocks": [...]}]}],',
   '"questions": [{"q": string, "a": string}], "excluded": string[]}',
-  "overview is 2-4 sentences. keyTakeaways has at most 5 bullets, each a fact from the digest. timestamp is total seconds or null. questions only for study-guide or qa styles, otherwise [].",
+  "overview is 1-2 sentences. keyTakeaways has at most 5 bullets, each a fact from the digest. timestamp is total seconds or null.",
+  "Prefer table and bullets blocks; use para only for 1-2 sentences of context; every section must contain at least one table or bullets block.",
+  "questions only for study-guide, qa or flashcards formats, otherwise [].",
 ].join(" ");
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -119,7 +188,11 @@ async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
 }
 
 function cleanText(value: unknown): string {
-  return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+  if (typeof value !== "string") return "";
+  return value
+    .replace(/⭐/g, "★")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function cleanList(value: unknown, limit = 400): string[] {
@@ -229,11 +302,21 @@ function splitDigest(digest: string, limit: number): string[] {
 }
 
 function buildSystem(options: PdfOptions): string {
+  const spec = parseAudience(options.audience);
   return [
     SYSTEM_PROMPT,
-    `Write in ${options.language}. Target reader: ${options.audience}. Tone: ${options.tone}.`,
+    `LANGUAGE RULE: write the ENTIRE document in ${options.language}, translating if the source audio is in another language; keep proper nouns, act names and standard technical terms in their commonly used form.`,
+    readerInstruction(spec),
+    `Tone: ${options.tone}.`,
+    formatInstruction(spec),
     styleInstruction(options.style),
     depthInstruction(options.depth),
+    spec.mergeRepetitions
+      ? "Merge repeated concepts into one line and mark them with ★ (repeated - high priority)."
+      : "Do not mark repetitions; simply state each fact once.",
+    spec.excludeFluff
+      ? "Exclude all conversational fluff, intros, outros and sponsor segments."
+      : "Keep brief context where it helps understanding.",
     options.includeTimestamps
       ? "Set each section's timestamp field to the moment that section starts."
       : "Set every section timestamp to null and do not write timestamps inside the text.",
@@ -259,26 +342,38 @@ async function callMaster(
   const user = [
     `Video: "${meta.title}" by ${meta.channel}.`,
     position,
+    "IMPORTANT: the result must NOT read like a transcript. Never quote or paraphrase the digest verbatim; convert everything into condensed fact lines, tables and key-value bullets.",
     "",
     "Locally cleaned digest:",
     digest,
     extra,
   ].join("\n");
 
-  const raw = await withRetry(
-    () =>
-      complete(
-        cfg,
-        [
-          { role: "system", content: system },
-          { role: "user", content: user },
-        ],
-        { temperature: 0.2, maxTokens },
-      ),
-    3,
-  );
+  const ask = (systemPrompt: string, temperature: number) =>
+    withRetry(
+      () =>
+        complete(
+          cfg,
+          [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: user },
+          ],
+          { temperature, maxTokens },
+        ),
+      3,
+    );
 
-  const parsed = safeJson<Record<string, unknown>>(raw);
+  let parsed = safeJson<Record<string, unknown>>(await ask(system, 0.2));
+
+  if (!parsed) {
+    parsed = safeJson<Record<string, unknown>>(
+      await ask(
+        `${system} Your previous attempt failed JSON validation. This time respond with ONLY the raw JSON object: no prose, no explanations, no code fences.`,
+        0.1,
+      ),
+    );
+  }
+
   if (!parsed) throw new Error("The model did not return valid JSON.");
   const sections = normalizeSections(parsed.sections);
   if (!sections.length) throw new Error("The model returned no sections.");
