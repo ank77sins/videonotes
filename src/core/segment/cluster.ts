@@ -1,0 +1,148 @@
+import type { Chapter, EmbeddedBlock, Mention } from "../types";
+import type { BlockEntities } from "./entities";
+import { resolveEntities, canonicalMap } from "./fuzzy-match";
+
+export interface DraftSubtopic {
+  title: string;
+  timeRange: [number, number];
+  keyPoints: string[];
+  allMentions: Mention[];
+}
+
+export interface DraftChapter {
+  chapter: string;
+  timeRange: [number, number];
+  subtopics: DraftSubtopic[];
+}
+
+export interface ClusterResult {
+  chapters: DraftChapter[];
+  passingMentions: number;
+}
+
+function splitSentences(text: string): string[] {
+  return (text.match(/[^.!?]+[.!?]*/g) ?? [text])
+    .map((sentence) => sentence.trim())
+    .filter((sentence) => sentence.length >= 25);
+}
+
+function titleCase(value: string): string {
+  return value
+    .split(" ")
+    .map((word) => (word.length > 2 ? word.charAt(0).toUpperCase() + word.slice(1) : word))
+    .join(" ");
+}
+
+function chapterIndexFor(time: number, chapters: Chapter[]): number {
+  for (let i = 0; i < chapters.length; i++) {
+    if (time >= chapters[i].start_time && time < chapters[i].end_time) return i;
+  }
+  return Math.max(0, chapters.length - 1);
+}
+
+function gistFor(block: EmbeddedBlock, chapterTitle: string, isFirst: boolean): string {
+  if (isFirst) return "introduction";
+  const context = chapterTitle ? ` in ${chapterTitle.toLowerCase()}` : "";
+  return `revisited${context}`;
+}
+
+export function clusterOutline(
+  chapters: Chapter[],
+  blocks: EmbeddedBlock[],
+  entities: BlockEntities[],
+  options: { keyPointsPerSubtopic?: number; minMentions?: number } = {},
+): ClusterResult {
+  const keyPointLimit = options.keyPointsPerSubtopic ?? 4;
+  const minMentions = options.minMentions ?? 1;
+
+  const allTerms = entities.flatMap((entry) => entry.entities);
+  const groups = resolveEntities(allTerms);
+  const canonical = canonicalMap(groups);
+
+  const chapterOfBlock = blocks.map((block) => chapterIndexFor(block.start, chapters));
+
+  const mentionsByEntity = new Map<string, { blockIdx: number; chapterIdx: number }[]>();
+  entities.forEach((entry) => {
+    const seenInBlock = new Set<string>();
+    for (const term of entry.entities) {
+      const key = canonical.get(term) ?? term;
+      if (seenInBlock.has(key)) continue;
+      seenInBlock.add(key);
+      const list = mentionsByEntity.get(key) ?? [];
+      list.push({ blockIdx: entry.blockIdx, chapterIdx: chapterOfBlock[entry.blockIdx] ?? 0 });
+      mentionsByEntity.set(key, list);
+    }
+  });
+
+  const chapterSubtopics: Map<string, DraftSubtopic>[] = chapters.map(() => new Map());
+  let passingMentions = 0;
+
+  for (const [entity, mentions] of mentionsByEntity) {
+    if (mentions.length < minMentions) {
+      passingMentions++;
+      continue;
+    }
+
+    const chapterCounts = new Map<number, number>();
+    for (const mention of mentions) {
+      chapterCounts.set(mention.chapterIdx, (chapterCounts.get(mention.chapterIdx) ?? 0) + 1);
+    }
+    const homeChapter = [...chapterCounts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+
+    const sorted = [...mentions].sort((a, b) => blocks[a.blockIdx].start - blocks[b.blockIdx].start);
+    const chapterTitle = chapters[homeChapter]?.title ?? "";
+
+    const allMentions: Mention[] = sorted.map((mention, index) => ({
+      t: blocks[mention.blockIdx].start,
+      gist: gistFor(blocks[mention.blockIdx], chapterTitle, index === 0),
+    }));
+
+    const keyPoints: string[] = [];
+    const seenPoints = new Set<string>();
+    for (const mention of sorted) {
+      for (const sentence of splitSentences(blocks[mention.blockIdx].text)) {
+        const key = sentence.toLowerCase().replace(/\s+/g, " ").trim();
+        if (seenPoints.has(key)) continue;
+        seenPoints.add(key);
+        keyPoints.push(sentence);
+        if (keyPoints.length >= keyPointLimit) break;
+      }
+      if (keyPoints.length >= keyPointLimit) break;
+    }
+    if (!keyPoints.length) continue;
+
+    const times = sorted.map((mention) => blocks[mention.blockIdx].start);
+    const subtopic: DraftSubtopic = {
+      title: titleCase(entity),
+      timeRange: [Math.min(...times), Math.max(...times)],
+      keyPoints,
+      allMentions,
+    };
+
+    const map = chapterSubtopics[homeChapter];
+    const existing = map.get(entity);
+    if (!existing || existing.allMentions.length < allMentions.length) map.set(entity, subtopic);
+  }
+
+  const result: DraftChapter[] = chapters.map((chapter, index) => {
+    const map = chapterSubtopics[index];
+    const subtopics = [...map.values()].sort((a, b) => a.timeRange[0] - b.timeRange[0]);
+
+    let title = chapter.title.trim();
+    if (!title) {
+      const top = subtopics.slice(0, 2).map((subtopic) => subtopic.title);
+      title = top.length ? top.join(" & ") : `Section ${index + 1}`;
+    }
+
+    return {
+      chapter: title,
+      timeRange: [chapter.start_time, chapter.end_time],
+      subtopics,
+    };
+  });
+
+  return {
+    chapters: result.filter((chapter) => chapter.subtopics.length > 0),
+    passingMentions,
+  };
+}
