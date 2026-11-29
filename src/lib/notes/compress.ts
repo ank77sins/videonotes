@@ -5,7 +5,7 @@ import { FIDELITY } from "./fidelity";
 export type { Fidelity };
 
 const STOPWORDS = new Set(
-  `a an the and or but if then than that this these those of in on at to for from by with as is are was were be been being it its it's i you he she they we them our your his her their not no so do does did have has had can could would should will just about into over after before more most some such only own same very too also up down out off again further once here there when where why how all any both each few other example examples number numbers point points value values time times thing things stuff video videos part parts lot bit way people going said say know mean right okay actually basically sort kind percent percentage`.split(
+  `a an the and or but if then than that this these those of in on at to for from by with as is are was were be been being it its it's i you he she they we them our your his her their not no so do does did have has had can could would should will just about into over after before more most some such only own same very too also up down out off again further once here there when where why how all any both each few other example examples number numbers point points value values time times thing things stuff video videos part parts lot bit way people going said say know mean right okay actually basically sort kind percent percentage every hours hour day days week weeks month months year years time times people person thing things part parts lot bit video videos channel going want wants need needs make makes made get gets got know think like just really back today show shows let straight first second third last next everyone guys dude bro yeah yep nope stuff because since while although though however therefore thus hence also then than both either whether within without across around during between among under above over`.split(
     /\s+/,
   ),
 );
@@ -46,6 +46,8 @@ const FACT_PATTERNS: { label: string; re: RegExp }[] = [
   { label: "url", re: /\bwww\.[^\s)"']+/gi },
   { label: "percent", re: /\b\d+(?:\.\d+)?\s?%/g },
   { label: "money", re: /(?:[$₹€£])\s?\d[\d,]*(?:\.\d+)?(?:\s?(?:million|billion|trillion|thousand|k|lakh|crore))?/gi },
+  { label: "money", re: /\b\d[\d,]*(?:\.\d+)?\s?(?:dollars?|rupees?|euros?|pounds?|usd|inr|bucks)\b/gi },
+  { label: "money", re: /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|lakh|crore|million|billion)(?:\s+(?:hundred|thousand|lakh|crore|million|billion))*\s+(?:dollars?|rupees?|euros?|pounds?)\b/gi },
   { label: "year", re: /\b(?:1[0-9]{3}|20[0-9]{2})\b/g },
   { label: "date", re: /\b\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{4}\b/gi },
   { label: "ref", re: /\b(?:article|section|rule|clause|amendment|act)\s+\d+[a-z]?\b/gi },
@@ -185,6 +187,61 @@ function titleCase(value: string): string {
   return value.charAt(0).toUpperCase() + value.slice(1);
 }
 
+interface JoinedSentence {
+  text: string;
+  start: number;
+}
+
+const JOIN_GAP_SECONDS = 12;
+const JOIN_MAX_CHARS = 200;
+
+function joinSegments(segments: TranscriptSegment[]): JoinedSentence[] {
+  const out: JoinedSentence[] = [];
+  let buf = "";
+  let start = 0;
+  let lastEnd = -1;
+  let hasText = false;
+
+  const flush = () => {
+    if (!buf.trim()) {
+      buf = "";
+      hasText = false;
+      return;
+    }
+    const cleaned = buf.replace(/\s+/g, " ").trim();
+    if (cleaned) {
+      for (const sentence of splitIntoSentences(cleaned)) {
+        out.push({ text: sentence, start });
+      }
+    }
+    buf = "";
+    hasText = false;
+  };
+
+  for (const segment of segments) {
+    const base = stripNoise(segment.text).trim();
+    if (!base) continue;
+
+    const gap = lastEnd >= 0 ? segment.start - lastEnd : 0;
+    const breaksFlow = hasText && (gap > JOIN_GAP_SECONDS || buf.length + base.length > JOIN_MAX_CHARS);
+    if (breaksFlow) flush();
+
+    if (!hasText) {
+      start = segment.start;
+      hasText = true;
+    }
+
+    const needsSpace = buf.length > 0 && !/[-\u2013]$/.test(buf);
+    buf += `${needsSpace ? " " : ""}${base}`;
+    lastEnd = segment.start + (segment.duration || 0);
+
+    if (buf.length >= JOIN_MAX_CHARS) flush();
+  }
+  flush();
+
+  return out;
+}
+
 function buildSentences(segments: TranscriptSegment[]): {
   sentences: Sentence[];
   acronyms: Set<string>;
@@ -204,34 +261,33 @@ function buildSentences(segments: TranscriptSegment[]): {
   let removedDuplicates = 0;
   let removedSponsor = 0;
 
-  for (const segment of segments) {
-    const base = stripNoise(segment.text);
-    if (!base.trim()) continue;
-    const parts = splitIntoSentences(base);
-    for (const part of parts) {
-      if (isSponsor(part)) {
-        removedSponsor++;
-        continue;
-      }
-      const { text, removed } = stripFiller(part);
-      removedFiller += removed;
-      if (text.length < 12) continue;
+  for (const joined of joinSegments(segments)) {
+    const part = joined.text;
+    if (isSponsor(part)) {
+      removedSponsor++;
+      continue;
+    }
+    const { text, removed } = stripFiller(part);
+    removedFiller += removed;
+    if (text.length < 12) continue;
 
-      const key = normaliseKey(text);
-      if (!key) continue;
-      if (seen.has(key)) {
-        removedDuplicates++;
-        continue;
-      }
+    const key = normaliseKey(text);
+    if (!key) continue;
+    if (seen.has(key)) {
+      removedDuplicates++;
+      continue;
+    }
 
-      const tokens = tokenize(text);
-      if (!tokens.length) continue;
-      const numbers = text.match(/\b\d+(?:[.,]\d+)?\b/g) ?? [];
-      const set = new Set([...tokens, ...numbers]);
+    const tokens = tokenize(text);
+    if (!tokens.length) continue;
+    const numbers = text.match(/\b\d+(?:[.,]\d+)?\b/g) ?? [];
+    const set = new Set([...tokens, ...numbers]);
 
+    if (set.size >= 8) {
       let nearDuplicate = false;
       for (const prev of recent) {
-        if (jaccard(set, prev) > 0.85) {
+        if (prev.size < 8) continue;
+        if (jaccard(set, prev) > 0.9) {
           nearDuplicate = true;
           break;
         }
@@ -240,16 +296,16 @@ function buildSentences(segments: TranscriptSegment[]): {
         removedDuplicates++;
         continue;
       }
-
-      seen.add(key);
-      recent.push(set);
-      if (recent.length > 32) recent.shift();
-
-      for (const word of text.match(/\b[A-Z]{2,6}\b/g) ?? []) acronyms.add(word.toLowerCase());
-
-      cleanChars += text.length;
-      sentences.push({ text, start: segment.start, tokens, set, score: 0 });
     }
+
+    seen.add(key);
+    recent.push(set);
+    if (recent.length > 32) recent.shift();
+
+    for (const word of text.match(/\b[A-Z]{2,6}\b/g) ?? []) acronyms.add(word.toLowerCase());
+
+    cleanChars += text.length;
+    sentences.push({ text, start: joined.start, tokens, set, score: 0 });
   }
 
   return {
@@ -261,6 +317,23 @@ function buildSentences(segments: TranscriptSegment[]): {
     removedDuplicates,
     removedSponsor,
   };
+}
+
+function buildSentencesLenient(segments: TranscriptSegment[]): Sentence[] {
+  const sentences: Sentence[] = [];
+  const seen = new Set<string>();
+
+  for (const joined of joinSegments(segments)) {
+    const text = joined.text.replace(/\s+/g, " ").trim();
+    if (text.length < 8) continue;
+    const key = normaliseKey(text);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const tokens = tokenize(text);
+    sentences.push({ text, start: joined.start, tokens, set: new Set(tokens), score: 0 });
+  }
+
+  return sentences;
 }
 
 function scoreSentences(sentences: Sentence[]): Map<string, number> {
@@ -445,17 +518,21 @@ function pickPoints(
   sentences: Sentence[],
   limit: number,
 ): string[] {
-  const picked: { index: number; text: string }[] = [];
+  const candidates: { index: number; text: string }[] = [];
   const seen = new Set<string>();
   for (let i = range.first; i <= range.last; i++) {
     const sentence = sentences[i];
-    if (sentence.text.length < 40) continue;
     const key = normaliseKey(sentence.text);
-    if (seen.has(key)) continue;
-    picked.push({ index: i, text: sentence.text });
+    if (!key || seen.has(key)) continue;
+    candidates.push({ index: i, text: sentence.text });
     seen.add(key);
   }
-  return picked
+  if (!candidates.length) return [];
+
+  const substantial = candidates.filter((entry) => entry.text.length >= 24);
+  const pool = substantial.length ? substantial : candidates;
+
+  return pool
     .sort((a, b) => sentences[b.index].score - sentences[a.index].score)
     .slice(0, limit)
     .sort((a, b) => a.index - b.index)
@@ -474,21 +551,35 @@ function dedupeFacts(facts: string[]): string[] {
   return out;
 }
 
+function makeHeading(keywords: string[], points: string[], start: number): string {
+  const words = keywords.filter((word) => word.length > 3);
+  if (words.length >= 2) return words.slice(0, 2).join(" · ");
+  if (words.length === 1) return words[0];
+
+  const lead = points[0]?.replace(/^[^A-Za-z0-9]+/, "").trim();
+  if (lead) {
+    const short = lead.length > 60 ? `${lead.slice(0, 57).replace(/\s+\S*$/, "")}…` : lead;
+    return short;
+  }
+  return `Segment at ${formatTimestamp(start)}`;
+}
+
 export function compressTranscript(
   segments: TranscriptSegment[],
   options: { fidelity?: Fidelity } = {},
 ): CompressedTranscript {
   const started = Date.now();
   const profile = FIDELITY[options.fidelity ?? "balanced"];
-  const {
-    sentences,
-    acronyms,
-    originalChars,
-    cleanChars,
-    removedFiller,
-    removedDuplicates,
-    removedSponsor,
-  } = buildSentences(segments);
+  const cleaned = buildSentences(segments);
+  const { originalChars, removedFiller, removedDuplicates, removedSponsor } = cleaned;
+  let { sentences } = cleaned;
+  const acronyms = cleaned.acronyms;
+  let cleanChars = cleaned.cleanChars;
+
+  if (!sentences.length) {
+    sentences = buildSentencesLenient(segments);
+    cleanChars = sentences.reduce((sum, s) => sum + s.text.length, 0);
+  }
 
   if (!sentences.length) {
     return {
@@ -517,6 +608,15 @@ export function compressTranscript(
   groups = capTopics(groups, sentences, profile.maxTopics);
   if (!groups.length) groups = [{ first: 0, last: sentences.length - 1 }];
 
+  if (groups.length === 1 && sentences.length >= 30) {
+    const parts = Math.min(4, Math.max(2, Math.round(sentences.length / 18)));
+    const size = Math.ceil(sentences.length / parts);
+    groups = Array.from({ length: parts }, (_, index) => ({
+      first: index * size,
+      last: Math.min(sentences.length - 1, (index + 1) * size - 1),
+    })).filter((group) => group.first <= group.last);
+  }
+
   const topics: CompressedTopic[] = groups.map((group) => {
     const firstSentence = sentences[group.first];
     const lastSentence = sentences[group.last];
@@ -530,7 +630,7 @@ export function compressTranscript(
     return {
       start: firstSentence?.start ?? 0,
       end: lastSentence?.start ?? 0,
-      heading: keywords.slice(0, 3).join(" · ") || `Segment at ${formatTimestamp(firstSentence?.start ?? 0)}`,
+      heading: makeHeading(keywords, points, firstSentence?.start ?? 0),
       points,
       keywords,
       facts,
@@ -548,12 +648,15 @@ export function compressTranscript(
 
   const takeaways: string[] = [];
   const perTopic = new Map<number, number>();
-  for (const entry of ranked) {
+  const minTakeaway = 24;
+  const topicCount = Math.max(1, topics.length);
+  const perTopicLimit = Math.max(2, Math.ceil(profile.takeaways / topicCount));
+  const strong = ranked.filter((entry) => entry.sentence.text.length >= minTakeaway);
+  for (const entry of strong.length ? strong : ranked) {
     if (takeaways.length >= profile.takeaways) break;
-    if (entry.sentence.text.length < 40) continue;
     const topicIndex = topicOf.get(entry.index) ?? 0;
     const used = perTopic.get(topicIndex) ?? 0;
-    if (used >= 2) continue;
+    if (used >= perTopicLimit) continue;
     perTopic.set(topicIndex, used + 1);
     takeaways.push(entry.sentence.text);
   }

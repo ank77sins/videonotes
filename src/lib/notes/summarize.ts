@@ -443,6 +443,7 @@ function notesFromCompressed(
   meta: VideoMeta,
   options: PdfOptions,
   slides: SlideItem[],
+  segments: TranscriptSegment[] = [],
 ): NotesDocument {
   const sections: NotesSection[] = compressed.topics
     .map((topic) => {
@@ -462,10 +463,17 @@ function notesFromCompressed(
     .filter((section) => section.blocks.length > 0);
 
   if (!sections.length) {
-    const fallback = extractiveKeyPoints(
-      compressed.topics.map((t) => t.points.join(" ")).join(" "),
-      6,
-    );
+    const fromTopics = compressed.topics.map((t) => t.points.join(" ")).join(" ");
+    let fallback = extractiveKeyPoints(fromTopics, 6);
+    if (!fallback.length && segments.length) {
+      fallback = extractiveKeyPoints(segments.map((s) => s.text).join(" "), 6);
+    }
+    if (!fallback.length && segments.length) {
+      fallback = segments
+        .map((s) => s.text.replace(/\s+/g, " ").trim())
+        .filter((text) => text.length > 3)
+        .slice(0, 12);
+    }
     if (fallback.length) {
       sections.push({
         heading: "Overview",
@@ -519,7 +527,7 @@ export async function buildNotes(
     return { notes: { ...notesFromCompressed({ topics: [], takeaways: [], facts: [], stats: {
       segments: segments.length, originalChars: 0, cleanChars: 0, digestChars: 0,
       sentences: 0, removedFiller: 0, removedDuplicates: 0, removedSponsor: 0, topics: 0, ms: 0,
-    } }, meta, options, slides), warning: reason }, usedAi: false };
+    } }, meta, options, slides, segments), warning: reason }, usedAi: false };
   }
 
   const pct = compressed.stats.originalChars
@@ -532,7 +540,7 @@ export async function buildNotes(
 
   if (!isConfigured(cfg)) {
     onProgress?.("Building notes from the local digest", 100);
-    return { notes: notesFromCompressed(compressed, meta, options, slides), usedAi: false };
+    return { notes: notesFromCompressed(compressed, meta, options, slides, segments), usedAi: false };
   }
 
   const cloud = isCloud(cfg);
@@ -562,6 +570,6 @@ export async function buildNotes(
   } catch (err) {
     onProgress?.("Falling back to the local digest", 100);
     const reason = err instanceof Error ? err.message : "The AI model failed.";
-    return { notes: { ...notesFromCompressed(compressed, meta, options, slides), warning: reason }, usedAi: false };
+    return { notes: { ...notesFromCompressed(compressed, meta, options, slides, segments), warning: reason }, usedAi: false };
   }
 }
