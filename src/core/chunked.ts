@@ -173,13 +173,15 @@ export async function runChunkedPipeline(input: ChunkedPipelineInput): Promise<P
   job.chunks = chunks;
   await saveJobState(statePath, job);
 
-  const perChunkInput = Math.max(1500, Math.round(DEPTHS[depth].apiTargetTokens * 1.5));
+  const perChunkInput = Math.round(chunkMinutes * 120) + 900;
   const perChunkOutput = DEPTHS[depth].apiTargetTokens;
   const estimatedTotal = estimateCost(perChunkInput, perChunkOutput) * windows.length;
   log(
     `Long video (${formatTimestamp(video.duration)}) → ${windows.length} chunks of ~${chunkMinutes} min, one API call per chunk (cap ${config.maxChunks}).`,
   );
-  log(`Rough API cost for ${windows.length} chunks: ~${formatUsd(estimatedTotal)} (upper estimate, shown before any call).`);
+  log(
+    `Rough API cost for ${windows.length} chunks: ~${formatUsd(estimatedTotal)} (≈${formatUsd(estimateCost(perChunkInput, perChunkOutput))}/chunk, shown before any call).`,
+  );
 
   resetApiCallCount(windows.length);
 
