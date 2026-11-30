@@ -16,6 +16,9 @@ Your videos, transcripts, and PDFs never leave your machine.
   translates meaning; nuance can be lost.
 - **Videos longer than 180 minutes are rejected by default.** Use `--allow-long`
   to override, but expect long runtimes and larger token bills.
+- **Ambiguous entities can be merged incorrectly** (e.g. "Hastings" as person vs
+  battle). The stoplist in `src/core/segment/stoplist.ts` blocks fuzzy-merging the
+  most common cases; use `--debug-entities` to inspect every merge decision.
 - **English is the only first-class source language.** Other languages rely on
   caption quality and the formatter's translation.
 - **One cloud call only.** There is no multi-pass editing or fact-checking step.

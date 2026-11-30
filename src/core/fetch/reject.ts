@@ -47,3 +47,43 @@ export function assertSupported(input: {
     );
   }
 }
+
+export interface RejectInput {
+  category: string | null;
+  durationSec: number;
+  wordCount: number;
+  maxVideoMinutes?: number;
+  allowLong?: boolean;
+}
+
+export interface RejectResult {
+  rejected: boolean;
+  reason: string;
+}
+
+export function shouldReject(input: RejectInput): RejectResult {
+  const category = (input.category ?? "").toLowerCase();
+  if (category === "music") {
+    return { rejected: true, reason: "Music video — no study content." };
+  }
+
+  const maxMinutes = input.maxVideoMinutes ?? 180;
+  if (!input.allowLong && maxMinutes > 0 && input.durationSec > maxMinutes * 60) {
+    const minutes = Math.round(input.durationSec / 60);
+    return {
+      rejected: true,
+      reason: `Video is ${minutes} min, exceeds max of ${maxMinutes}. Set maxVideoMinutes in config or pass --allow-long to proceed.`,
+    };
+  }
+
+  if (input.durationSec > 180 && input.wordCount < 200) {
+    return { rejected: true, reason: "No usable captions/transcript — too little speech for the video length." };
+  }
+
+  if (input.wordCount < 20) {
+    return { rejected: true, reason: "No usable captions/transcript — fewer than 20 words." };
+  }
+
+  return { rejected: false, reason: "" };
+}
+

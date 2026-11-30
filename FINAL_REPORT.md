@@ -38,8 +38,10 @@ Devanagari rendered via Noto Sans Devanagari, code block rendered in DejaVu Sans
    warning, API prompt note, and a README limitation.
 4. **Length cap** — `maxVideoMinutes: 180` in config, `--allow-long` bypass,
    `[FETCH]` error when exceeded.
-5. **`--debug-entities`** — writes `debug/entities-<videoId>.json` and `debug/merges.txt`
-   (verified on a real run); README note added.
+5. **`--debug-entities`** — writes `debug/entities-<videoId>.json` and
+   `debug/merges.txt` (plus `debug/merges-<videoId>.txt`); each entity group now
+   carries a `riskFlag` when its name hits the ambiguity stoplist. Verified on a
+   real run.
 
 ### Tier 2 — cost + observability
 6. **Token budget table** — `formatTokenBudgetTable` (box-drawing) prints before the API
@@ -58,9 +60,15 @@ Devanagari rendered via Noto Sans Devanagari, code block rendered in DejaVu Sans
 10. **`test/validation-battery.ts`** + `test/validation-fixtures.ts` (15 fixtures, URLs
     `FILL_ME` for the operator to fill) → `validation/<slug>/report.md` + `validation/index.md`.
 11. **`test/viceroy-merge.test.ts`** — one entity at 0:45 and 51:40 yields exactly ONE
-    subtopic with exactly TWO `allMentions`.
+    subtopic with exactly TWO `allMentions`; a second case proves "Battle of Hastings"
+    does NOT merge into "Warren Hastings".
 12. **`test/reject.test.ts`** — music, no-caption, too-short, over-length, and valid cases.
 13. **`test/content-flags.test.ts`** — Hinglish, code, math, and plain prose.
+14. **`test/reject-node.test.ts`** — the `shouldReject()` result API (music / no-caption /
+    >3h / normal / `--allow-long` bypass), matching the spec's `{rejected, reason}` shape.
+15. **`src/core/segment/stoplist.ts`** — ambiguous-entity blocklist (`AMBIGUOUS_ENTITIES`,
+    `isAmbiguous`, `getAmbiguityNote`). `fuzzy-match.sameEntity` now refuses to fuzzy-merge
+    any ambiguous name, so person/place/battle collisions stay separate.
 
 ### Tier 5 — docs
 14. README **Known Limitations (v1)** near the top (8 bullets).
@@ -77,23 +85,34 @@ Devanagari rendered via Noto Sans Devanagari, code block rendered in DejaVu Sans
 | # | Criterion | Status | Notes |
 | - | --------- | ------ | ----- |
 | 1 | `--dry-run` real lecture: 4+ chapters, 2+ subs/chapter, 2+ mentions, flags, breakdown | PASS | 18 chapters on a 2.5 h lecture; a few short chapters hold 1 subtopic (content-dependent) |
-| 2 | `test/viceroy-merge.test.js` passes | PASS | `*.test.ts` via `bun test` |
-| 3 | `test/reject.test.js` passes | PASS | music / no-caption / short / long |
-| 4 | Music / no-caption / >3 h rejected clearly | PASS | unit tests + length cap |
+| 2 | `test/viceroy-merge.test.js` passes | PASS | `*.test.ts` via `bun test`; 1 subtopic, 2 mentions |
+| 3 | `test/reject.test.js` passes | PASS | music / no-caption / short / long / allow-long |
+| 4 | Music / no-caption / >3 h rejected clearly | PASS | unit tests + length cap + `shouldReject()` |
 | 5 | Auto-caption warning in masterpack + prompt | PASS | verified via synthetic masterpack; ASR heuristic |
 | 6 | Code video sets `code_heavy` | PASS | both real videos |
 | 7 | Hinglish video sets `hinglish` | PASS | unit test on marker density |
-| 8 | `--debug-entities` writes both files | PASS | real run |
+| 8 | `--debug-entities` writes files | PASS | real run: entities-<id>.json + merges.txt + merges-<id>.txt + riskFlag |
 | 9 | Token budget table prints before every API call | PASS | function verified; print wired in API stage |
 | 10 | API count log shows `(1/1)` exactly once | PASS | wired; second call throws |
 | 11 | Cost estimate logged, `--costs` works | PASS | `videonotes costs` verified |
 | 12 | `--batch` sequential, report, failure isolation | PASS | 2-URL failure test |
-| 13 | `npm run validate` writes `validation/index.md` | PASS | verified |
+| 13 | `npm run validate` writes validation index | PASS | `validation/index.md` + `validation/index.json` |
 | 14 | Kill-and-resume passes | PARTIAL | resume logic unchanged; not kill-tested this pass |
 | 15 | Hindi PDF renders Devanagari | PASS | injected Hindi rendered |
 | 16 | Every error matches `[STAGE] what: why → action` | PASS | audited all throw sites |
 | 17 | README has all three sections, accurate | PASS | |
 | 18 | No file >5 MB except fonts | PASS | `find` shows none |
+
+### Ambiguous-entity guard (added after the audit)
+
+`src/core/segment/stoplist.ts` + a guard in `fuzzy-match.sameEntity`:
+
+```
+sameEntity("warren hastings","hastings")  → false   (ambiguous → exact only)
+sameEntity("warren hastings","warren hastings") → true
+resolveEntities(["warren hastings","hastings","battle of hastings","lords hastings"])
+  → 4 separate groups (no cross-merge)
+```
 
 ## Known gaps / notes
 

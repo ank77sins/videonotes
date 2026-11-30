@@ -80,7 +80,14 @@ async function main(): Promise<void> {
   ].join("\n");
 
   await writeFile(join(ROOT, "index.md"), index, "utf8");
-  console.log(`\nWrote validation/index.md`);
+
+  const summary = FIXTURES.map((fixture) => {
+    const pending = !fixture.url || fixture.url === "FILL_ME";
+    return { slug: fixture.slug, url: fixture.url, status: pending ? "SKIPPED" : "RUN", expect: fixture.expect };
+  });
+  await writeFile(join(ROOT, "index.json"), `${JSON.stringify(summary, null, 2)}\n`, "utf8");
+
+  console.log(`\nWrote validation/index.md and validation/index.json`);
 }
 
 main().catch((error) => {

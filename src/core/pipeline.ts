@@ -9,6 +9,7 @@ import { readCache, writeCache } from "./embed/cache";
 import { buildOutline } from "./segment/outline-builder";
 import { extractEntities } from "./segment/entities";
 import { resolveEntities } from "./segment/fuzzy-match";
+import { getAmbiguityNote } from "./segment/stoplist";
 import type { DraftChapter } from "./segment/cluster";
 import { buildMasterpack, masterpackToText, readMasterpack, writeMasterpack } from "./emit/masterpack";
 import { formatMasterpack, TokenBudgetError, resetApiCallCount } from "./api/inferbase-client";
@@ -83,6 +84,19 @@ async function writeEntityDebug(embedded: EmbeddedBlock[], videoId: string): Pro
   const entities = extractEntities(embedded);
   const groups = resolveEntities(entities.flatMap((entry) => entry.entities));
 
+  const annotatedGroups = groups.map((group) => {
+    const note =
+      getAmbiguityNote(group.canonical) ??
+      group.variants.map((variant) => getAmbiguityNote(variant)).find((value) => value) ??
+      null;
+    return {
+      canonical: group.canonical,
+      variants: group.variants,
+      mergedBlockCount: group.variants.length,
+      riskFlag: note ? `high — ${note}` : null,
+    };
+  });
+
   const payload = {
     videoId,
     generatedAt: new Date().toISOString(),
@@ -93,18 +107,19 @@ async function writeEntityDebug(embedded: EmbeddedBlock[], videoId: string): Pro
       text: block.text,
       entities: entities[index]?.entities ?? [],
     })),
-    groups,
+    groups: annotatedGroups,
   };
   await writeFile(join(debugDir, `entities-${videoId}.json`), `${JSON.stringify(payload, null, 2)}\n`, "utf8");
 
-  const mergeLines = groups
-    .filter((group) => group.variants.length > 1)
-    .map((group) => `${group.canonical}  <-  ${group.variants.join(" | ")}`);
-  await writeFile(
-    join(debugDir, "merges.txt"),
-    `${mergeLines.length ? mergeLines.join("\n") : "No entity merges for this video."}\n`,
-    "utf8",
-  );
+  const mergeLines = annotatedGroups
+    .filter((group) => group.variants.length > 1 || group.riskFlag)
+    .map((group) => {
+      const base = `${group.canonical}  <-  ${group.variants.join(" | ")}`;
+      return group.riskFlag ? `${base}   [RISK: ${group.riskFlag}]` : base;
+    });
+  const mergeText = `${mergeLines.length ? mergeLines.join("\n") : "No entity merges for this video."}\n`;
+  await writeFile(join(debugDir, "merges.txt"), mergeText, "utf8");
+  await writeFile(join(debugDir, `merges-${videoId}.txt`), mergeText, "utf8");
 }
 
 export async function runPipeline(config: Config, options: PipelineOptions): Promise<PipelineResult> {

@@ -15,11 +15,18 @@ export function levenshtein(a: string, b: string): number {
   return previous[b.length];
 }
 
+import { isAmbiguous } from "./stoplist";
+
 export function sameEntity(a: string, b: string): boolean {
   const left = a.trim().toLowerCase();
   const right = b.trim().toLowerCase();
   if (!left || !right) return false;
   if (left === right) return true;
+
+  // Ambiguous entities (person vs battle/place/thing, e.g. "Hastings") must
+  // only merge on an exact match. Substring/Levenshtein merging here would
+  // collapse "Warren Hastings" and "Battle of Hastings" into one subtopic.
+  if (isAmbiguous(left) || isAmbiguous(right)) return false;
 
   const shorter = left.length <= right.length ? left : right;
   const longer = left.length <= right.length ? right : left;

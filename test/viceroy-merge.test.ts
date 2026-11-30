@@ -39,4 +39,32 @@ describe("viceroy / entity merge", () => {
     expect(hastings[0].allMentions[0].t).toBe(45);
     expect(hastings[0].allMentions[1].t).toBe(3100);
   });
+
+  test("ambiguous entity: Battle of Hastings does NOT merge into Warren Hastings", () => {
+    const battleBlocks: EmbeddedBlock[] = [
+      ...blocks,
+      {
+        start: 4000,
+        end: 4015,
+        text: longSentence("The Battle of Hastings in 1066 changed English history forever"),
+        vector: [1, 0, 0],
+      },
+    ];
+    const battleEntities: BlockEntities[] = [
+      ...entities,
+      { blockIdx: 2, entities: ["battle of hastings", "hastings"] },
+    ];
+
+    const result = clusterOutline(chapters, battleBlocks, battleEntities, {
+      minMentions: 1,
+      keyPointsPerSubtopic: 4,
+    });
+
+    const warrenMentions = result.chapters
+      .flatMap((chapter) => chapter.subtopics)
+      .filter((subtopic) => /warren hastings/i.test(subtopic.title))
+      .flatMap((subtopic) => subtopic.allMentions);
+
+    expect(warrenMentions.some((mention) => mention.t === 4000)).toBe(false);
+  });
 });
