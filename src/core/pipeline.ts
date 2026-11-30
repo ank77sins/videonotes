@@ -30,6 +30,7 @@ import {
 } from "./job/state";
 import { nextStage, resetFrom } from "./job/resume";
 import { parseVideoId } from "../lib/youtube/url";
+import { runChunkedPipeline } from "./chunked";
 
 export interface PipelineOptions {
   url: string;
@@ -162,6 +163,23 @@ export async function runPipeline(config: Config, options: PipelineOptions): Pro
   const skipApi = Boolean(options.dryRun);
   const resumeOptions = { dryRun: skipApi, refineEnabled: !options.noRefine };
 
+  if (options.resume && job.chunks?.length) {
+    return runChunkedPipeline({
+      config,
+      options,
+      job,
+      statePath,
+      jobDir,
+      depth,
+      targetLang,
+      tracker,
+      log,
+      notes,
+      skipApi,
+      video: null,
+    });
+  }
+
   const order = ["FETCH", "SCRUB", "EMBED", "SEGMENT", "REFINE", "EMIT", "API", "PDF"] as const;
   type Stage = (typeof order)[number];
 
@@ -179,7 +197,7 @@ export async function runPipeline(config: Config, options: PipelineOptions): Pro
         cookiesPath: options.cookiesPath,
         onWarn: log,
         maxVideoMinutes: config.maxVideoMinutes,
-        allowLong: options.allowLong,
+        allowLong: options.allowLong || config.chunkMinutes > 0,
       });
     }
     return ctx.video;
@@ -238,6 +256,27 @@ export async function runPipeline(config: Config, options: PipelineOptions): Pro
           }
           tracker.set(1);
           await saveJobState(statePath, job);
+          const chunkable =
+            config.chunkMinutes > 0 &&
+            !options.allowLong &&
+            video.duration > config.maxVideoMinutes * 60;
+          if (chunkable) {
+            log("Video exceeds the single-call length cap; switching to chunked processing.");
+            return runChunkedPipeline({
+              config,
+              options,
+              job,
+              statePath,
+              jobDir,
+              depth,
+              targetLang,
+              tracker,
+              log,
+              notes,
+              skipApi,
+              video,
+            });
+          }
           break;
         }
         case "SCRUB": {

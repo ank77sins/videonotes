@@ -32,6 +32,17 @@ export interface JobArtifacts {
   pdf?: string;
 }
 
+export interface ChunkState {
+  index: number;
+  start: number;
+  end: number;
+  status: "pending" | "done" | "failed";
+  prosePath?: string;
+  apiTokens?: number;
+  costUsd?: number;
+  error?: string;
+}
+
 export interface JobState {
   version: 1;
   videoId: string;
@@ -44,6 +55,7 @@ export interface JobState {
   currentStage: StageName | null;
   stages: Record<StageName, StageState>;
   artifacts: JobArtifacts;
+  chunks?: ChunkState[];
   error?: string;
 }
 

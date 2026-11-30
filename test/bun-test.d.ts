@@ -9,7 +9,9 @@ declare module "bun:test" {
     toHaveLength(length: number): void;
     toContain(item: unknown): void;
     toBeGreaterThan(value: number): void;
+    toBeGreaterThanOrEqual(value: number): void;
     toBeLessThan(value: number): void;
+    toBeLessThanOrEqual(value: number): void;
     not: {
       toThrow(expected?: unknown): void;
       toBe(expected: unknown): void;

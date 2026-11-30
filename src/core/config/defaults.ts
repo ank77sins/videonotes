@@ -18,6 +18,9 @@ export interface Config {
   pauseOnBattery: boolean;
   maxMemoryMB: number;
   maxVideoMinutes: number;
+  chunkMinutes: number;
+  maxChunks: number;
+  chunkPauseMs: number;
 }
 
 export const DEFAULT_CONFIG: Config = {
@@ -37,4 +40,7 @@ export const DEFAULT_CONFIG: Config = {
   pauseOnBattery: false,
   maxMemoryMB: 2048,
   maxVideoMinutes: 180,
+  chunkMinutes: 90,
+  maxChunks: 60,
+  chunkPauseMs: 1500,
 };

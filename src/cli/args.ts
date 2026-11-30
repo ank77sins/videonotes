@@ -15,6 +15,8 @@ export interface ParsedArgs {
   json: boolean;
   allowLong: boolean;
   debugEntities: boolean;
+  chunkMinutes?: number;
+  maxChunks?: number;
   configAction?: "get" | "set" | "path" | "list";
   configKey?: string;
   configValue?: string;
@@ -27,7 +29,7 @@ export class ArgsError extends Error {
   }
 }
 
-const VALUE_FLAGS = new Set(["--depth", "--lang", "--out", "--cookies", "--batch"]);
+const VALUE_FLAGS = new Set(["--depth", "--lang", "--out", "--cookies", "--batch", "--chunk-minutes", "--max-chunks"]);
 
 export function parseArgs(argv: string[]): ParsedArgs {
   const args: ParsedArgs = {
@@ -99,6 +101,14 @@ export function parseArgs(argv: string[]): ParsedArgs {
         args.cookies = value;
       } else if (arg === "--batch") {
         args.batch = value;
+      } else if (arg === "--chunk-minutes") {
+        const minutes = Number(value);
+        if (!Number.isFinite(minutes) || minutes < 0) throw new ArgsError(`[CLI] --chunk-minutes must be a number >= 0 (got "${value}") → e.g. --chunk-minutes 90.`);
+        args.chunkMinutes = minutes;
+      } else if (arg === "--max-chunks") {
+        const chunks = Number(value);
+        if (!Number.isFinite(chunks) || chunks < 1) throw new ArgsError(`[CLI] --max-chunks must be a whole number >= 1 (got "${value}") → e.g. --max-chunks 60.`);
+        args.maxChunks = Math.floor(chunks);
       }
       continue;
     }
@@ -123,6 +133,20 @@ export function parseArgs(argv: string[]): ParsedArgs {
     }
     if (arg.startsWith("--batch=")) {
       args.batch = arg.slice("--batch=".length);
+      continue;
+    }
+    if (arg.startsWith("--chunk-minutes=")) {
+      const value = arg.slice("--chunk-minutes=".length);
+      const minutes = Number(value);
+      if (!Number.isFinite(minutes) || minutes < 0) throw new ArgsError(`[CLI] --chunk-minutes must be a number >= 0 (got "${value}") → e.g. --chunk-minutes 90.`);
+      args.chunkMinutes = minutes;
+      continue;
+    }
+    if (arg.startsWith("--max-chunks=")) {
+      const value = arg.slice("--max-chunks=".length);
+      const chunks = Number(value);
+      if (!Number.isFinite(chunks) || chunks < 1) throw new ArgsError(`[CLI] --max-chunks must be a whole number >= 1 (got "${value}") → e.g. --max-chunks 60.`);
+      args.maxChunks = Math.floor(chunks);
       continue;
     }
     if (arg.startsWith("-")) throw new ArgsError(`[CLI] Unknown option: ${arg} → run videonotes --help for the full list.`);
@@ -184,7 +208,9 @@ OPTIONS
   --out <dir>       output directory for masterpack, notes and PDF
   --cookies <file>  cookies.txt for age-restricted videos
   --batch <file>    process a text file of URLs sequentially (one per line)
-  --allow-long      allow videos longer than maxVideoMinutes (default 180)
+  --allow-long      process a long video in one call instead of chunking
+  --chunk-minutes <n>  split videos longer than maxVideoMinutes into n-minute chunks (default 90; 0 disables)
+  --max-chunks <n>  refuse videos that would need more than n chunks (default 60)
   --debug-entities  write debug/entities-<id>.json and debug/merges.txt
   --dry-run         stop after the masterpack; skip the API and the PDF
   --force           send the masterpack even if it is over the token limit
@@ -198,6 +224,14 @@ WHAT HAPPENS
   Fetch -> Scrub -> Embed -> Segment -> Refine -> Masterpack -> one API call -> PDF.
   All comprehension runs on your machine. The API only formats the compressed
   masterpack, so a typical run uses a fraction of the tokens of a raw transcript.
+
+LONG VIDEOS (30+ hours)
+  Videos longer than maxVideoMinutes (default 180) are split into ~chunkMinutes
+  windows (default 90). Each chunk runs the full local pipeline and makes exactly
+  one small API call, then the parts are merged into a single notes.md and PDF.
+  No single call ever exceeds the token budget, so 30+ hour courses work. The
+  number of chunks is capped by maxChunks (default 60). Pass --allow-long to force
+  a single call instead (only for videos that still fit the token budget).
 
 FIRST RUN
   The local model (~1 GB) and the embedding model (~85 MB) download once to

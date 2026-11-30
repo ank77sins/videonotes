@@ -109,6 +109,8 @@ async function runJob(parsed: ReturnType<typeof parseArgs>): Promise<number> {
   if (!parsed.url) throw new ArgsError("[CLI] No URL given → run videonotes <youtube-url>, or videonotes --help.");
 
   const config = loadConfig(envOverrides());
+  if (parsed.chunkMinutes !== undefined) config.chunkMinutes = parsed.chunkMinutes;
+  if (parsed.maxChunks !== undefined) config.maxChunks = parsed.maxChunks;
   const isTty = process.stdout.isTTY;
 
   const result = await runPipeline(config, {
@@ -139,6 +141,7 @@ async function runJob(parsed: ReturnType<typeof parseArgs>): Promise<number> {
           prose: result.prosePath ?? null,
           pdf: result.pdfPath ?? null,
           stages: result.job.stages,
+          chunks: result.job.chunks ?? null,
           notes: result.notes,
         },
         null,
@@ -184,6 +187,8 @@ async function runBatch(parsed: ReturnType<typeof parseArgs>): Promise<number> {
   }
 
   const config = loadConfig(envOverrides());
+  if (parsed.chunkMinutes !== undefined) config.chunkMinutes = parsed.chunkMinutes;
+  if (parsed.maxChunks !== undefined) config.maxChunks = parsed.maxChunks;
   const results: BatchEntry[] = [];
   const outDir = parsed.out ?? join(process.cwd(), "outputs");
 

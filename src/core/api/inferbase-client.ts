@@ -24,26 +24,31 @@ export class ApiCallError extends Error {
 const RETRYABLE = /(429|rate limit|timed out|timeout|ECONNRESET|ETIMEDOUT|502|503|504)/i;
 
 let apiCallCount = 0;
-let apiCallKey: string | null = null;
+let apiCallCap = Number.POSITIVE_INFINITY;
+const perKeyCount = new Map<string, number>();
 
-export function resetApiCallCount(): void {
+export function resetApiCallCount(maxCallsPerJob = Number.POSITIVE_INFINITY): void {
   apiCallCount = 0;
-  apiCallKey = null;
+  apiCallCap = maxCallsPerJob;
+  perKeyCount.clear();
 }
 
 export function getApiCallCount(): number {
   return apiCallCount;
 }
 
-function registerApiCall(key: string): number {
-  if (apiCallKey !== key) {
-    apiCallCount = 0;
-    apiCallKey = key;
+export function registerApiCall(key: string): number {
+  const keyed = (perKeyCount.get(key) ?? 0) + 1;
+  perKeyCount.set(key, keyed);
+  if (keyed > 1) {
+    throw new ApiCallError(
+      `[API] Refusing a second API call for ${key}: each unit of work allows exactly one call → reuse the first response instead of calling again.`,
+    );
   }
   apiCallCount++;
-  if (apiCallCount > 1) {
+  if (apiCallCount > apiCallCap) {
     throw new ApiCallError(
-      `[API] Refusing a second API call for ${key}: v1 allows exactly one call per job → reuse the first response instead of calling again.`,
+      `[API] Refusing API call ${apiCallCount}: it exceeds this job's cap of ${apiCallCap} calls → raise maxChunks or chunkMinutes, or split the video manually.`,
     );
   }
   return apiCallCount;
@@ -76,6 +81,7 @@ export interface FormatOptions {
   targetLang: string;
   force?: boolean;
   retries?: number;
+  chunkIndex?: number;
   onRetry?: (attempt: number, waitMs: number, reason: string) => void;
 }
 
@@ -127,7 +133,8 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
 
   const maxTokens = Math.min(8000, Math.max(1200, Math.round(masterpack.compression.estimatedTokens * 0.9)));
   const retries = options.retries ?? 3;
-  const apiCalls = registerApiCall(`${masterpack.videoId}:${depth}`);
+  const chunkIndex = options.chunkIndex ?? 0;
+  const apiCalls = registerApiCall(`${masterpack.videoId}:${depth}:chunk:${chunkIndex}`);
   const outputTokens = maxTokens;
   const costUsd = estimateCost(preflight.tokens, outputTokens);
 

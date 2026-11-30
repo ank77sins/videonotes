@@ -14,8 +14,9 @@ Your videos, transcripts, and PDFs never leave your machine.
   formatter keeps identifiers and equations verbatim; it will not teach them.
 - **Hinglish is detected, not translated word-for-word.** The formatter
   translates meaning; nuance can be lost.
-- **Videos longer than 180 minutes are rejected by default.** Use `--allow-long`
-  to override, but expect long runtimes and larger token bills.
+- **Videos longer than 180 minutes are split into chunks, not rejected.** Each
+  ~90-minute chunk gets its own small API call, so 30+ hour courses work without
+  ever exceeding the per-call token budget. See [Long videos](#long-videos-30-hours).
 - **Ambiguous entities can be merged incorrectly** (e.g. "Hastings" as person vs
   battle). The stoplist in `src/core/segment/stoplist.ts` blocks fuzzy-merging the
   most common cases; use `--debug-entities` to inspect every merge decision.
@@ -58,7 +59,9 @@ videonotes https://www.youtube.com/watch?v=aircAruvnKk
 | `--json` | Machine-readable result |
 | `--cookies <file>` | `cookies.txt` for age-restricted videos |
 | `--batch <file>` | Process a text file of URLs sequentially, writing `batch-report.json` |
-| `--allow-long` | Allow videos longer than `maxVideoMinutes` (default 180) |
+| `--allow-long` | Force a single call for a long video instead of chunking (only if it still fits the token budget) |
+| `--chunk-minutes <n>` | Split videos longer than `maxVideoMinutes` into `n`-minute chunks (default 90; `0` disables) |
+| `--max-chunks <n>` | Refuse videos that would need more than `n` chunks (default 60) |
 | `--debug-entities` | Write `debug/entities-<id>.json` and `debug/merges.txt` |
 
 ### Commands
@@ -92,6 +95,35 @@ FETCH -> SCRUB -> EMBED -> SEGMENT -> REFINE -> EMIT -> API -> PDF
    16,000 unless `--force`. The estimated cost is logged and accumulated in
    `~/.videonotes/costs.json` (see `videonotes costs`).
 8. **PDF** — rendered locally with pdfkit; every timestamp is a clickable deep link.
+
+### Long videos (30+ hours)
+
+A single API call can only hold so many tokens. Instead of rejecting long
+lectures, VideoNotes splits any video longer than `maxVideoMinutes` (default 180)
+into ~`chunkMinutes` windows (default 90):
+
+- Each chunk runs the full local pipeline (scrub → embed → segment → optional
+  refine) and makes **exactly one small API call** — so no single call ever
+  approaches the token limit.
+- Chunks are processed **sequentially** (never in parallel) to protect the CPU,
+  with a short pause between calls.
+- Before any call, it prints the chunk count and a **rough upper-bound cost** for
+  the whole video.
+- Every chunk is saved under `<job>/chunks/NN/` with its own `notes.md` and
+  `masterpack.json`. The parts are then merged into one `notes.md`,
+  `masterpack.json` and `notes.pdf` with a single cover and contents page.
+- `--resume` skips chunks that already finished, so an interrupted 30-hour run
+  picks up where it stopped.
+- The chunk count is capped by `maxChunks` (default 60 → up to ~90 hours at
+  90-minute chunks). Raise `--chunk-minutes` or `--max-chunks` for longer inputs.
+
+```bash
+# 36-hour course, 60-minute chunks, allow up to 50 chunks
+videonotes "https://www.youtube.com/watch?v=XXXX" --chunk-minutes 60 --max-chunks 50
+```
+
+Use `--allow-long` only to force the old single-call behaviour for a video that
+still fits the budget; it bypasses chunking entirely.
 
 ### First run
 
