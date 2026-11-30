@@ -122,3 +122,8 @@ data/
 
 # CLI build output
 dist/
+
+# videonotes generated artifacts
+/debug/
+/outputs/
+/validation/

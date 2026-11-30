@@ -7,6 +7,7 @@ export type Script = "base" | "devanagari" | "cjk";
 export interface RegisteredFonts {
   body: string;
   bodyBold: string;
+  mono: string;
   hasUnicode: boolean;
   hasDevanagari: boolean;
   hasCjk: boolean;
@@ -92,9 +93,22 @@ export function registerFonts(doc: PDFKit.PDFDocument): RegisteredFonts {
   }
 
   const hasUnicode = Boolean(names["base-regular"]);
+
+  let mono = "Courier";
+  const monoFile = resolve(["dejavu-fonts-ttf/ttf/DejaVuSansMono.ttf"]);
+  if (monoFile) {
+    try {
+      doc.registerFont("app-mono", monoFile);
+      mono = "app-mono";
+    } catch {
+      // fall back to Courier
+    }
+  }
+
   return {
     body: names["base-regular"] ?? "Helvetica",
     bodyBold: names["base-bold"] ?? (hasUnicode ? names["base-regular"] : "Helvetica-Bold"),
+    mono,
     hasUnicode,
     hasDevanagari: Boolean(names["devanagari-regular"]),
     hasCjk: Boolean(names["cjk-regular"]),

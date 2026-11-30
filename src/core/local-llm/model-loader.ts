@@ -47,7 +47,7 @@ export async function ensureModel(
   const response = await fetch(MODEL_URL, { redirect: "follow" });
   if (!response.ok || !response.body) {
     throw new LocalLLMUnavailableError(
-      `Could not download the local model (HTTP ${response.status}). Check your connection and retry.`,
+      `[REFINE] Could not download the local model (HTTP ${response.status}): no connection to the model host → check your network and re-run, or pass --no-refine.`,
     );
   }
 
@@ -67,13 +67,13 @@ export async function ensureModel(
   } catch (error) {
     await unlink(partial).catch(() => undefined);
     throw new LocalLLMUnavailableError(
-      `Model download failed: ${error instanceof Error ? error.message : String(error)}`,
+      `[REFINE] Model download failed: ${error instanceof Error ? error.message : String(error)} → delete ~/.videonotes/models/*.part and retry, or pass --no-refine.`,
     );
   }
 
   const size = await fileSize(target);
   if (size < MIN_BYTES) {
-    throw new LocalLLMUnavailableError("Downloaded model looks incomplete. Delete it and retry.");
+    throw new LocalLLMUnavailableError("Downloaded model looks incomplete: the file is smaller than expected → delete it from ~/.videonotes/models and re-run.");
   }
   return target;
 }
@@ -96,7 +96,7 @@ export async function loadLocalModel(config: Config, path: string): Promise<Loca
     mod = await import("node-llama-cpp");
   } catch (error) {
     throw new LocalLLMUnavailableError(
-      `node-llama-cpp could not be loaded (${error instanceof Error ? error.message : String(error)}). The local refinement step will be skipped.`,
+      `[REFINE] node-llama-cpp could not be loaded (${error instanceof Error ? error.message : String(error)}): the optional refinement step is unavailable → run 'bun install' again, or pass --no-refine.`,
     );
   }
 
@@ -124,7 +124,7 @@ export async function loadLocalModel(config: Config, path: string): Promise<Loca
     };
   } catch (error) {
     throw new LocalLLMUnavailableError(
-      `Could not start the local model: ${error instanceof Error ? error.message : String(error)}`,
+      `[REFINE] Could not start the local model: ${error instanceof Error ? error.message : String(error)} → check free memory, or pass --no-refine.`,
     );
   }
 }

@@ -17,6 +17,7 @@ export interface Config {
   modelsDir: string;
   pauseOnBattery: boolean;
   maxMemoryMB: number;
+  maxVideoMinutes: number;
 }
 
 export const DEFAULT_CONFIG: Config = {
@@ -35,4 +36,5 @@ export const DEFAULT_CONFIG: Config = {
   modelsDir: modelsDir(),
   pauseOnBattery: false,
   maxMemoryMB: 2048,
+  maxVideoMinutes: 180,
 };

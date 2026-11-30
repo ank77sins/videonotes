@@ -1,17 +1,20 @@
 import { isDepth, type Depth } from "../core/types";
 
 export interface ParsedArgs {
-  command: "run" | "config" | "models" | "help" | "version";
+  command: "run" | "config" | "models" | "help" | "version" | "costs";
   url?: string;
   depth: Depth;
   lang?: string;
   out?: string;
   cookies?: string;
+  batch?: string;
   dryRun: boolean;
   force: boolean;
   noRefine: boolean;
   resume: boolean;
   json: boolean;
+  allowLong: boolean;
+  debugEntities: boolean;
   configAction?: "get" | "set" | "path" | "list";
   configKey?: string;
   configValue?: string;
@@ -24,7 +27,7 @@ export class ArgsError extends Error {
   }
 }
 
-const VALUE_FLAGS = new Set(["--depth", "--lang", "--out", "--cookies"]);
+const VALUE_FLAGS = new Set(["--depth", "--lang", "--out", "--cookies", "--batch"]);
 
 export function parseArgs(argv: string[]): ParsedArgs {
   const args: ParsedArgs = {
@@ -35,6 +38,8 @@ export function parseArgs(argv: string[]): ParsedArgs {
     noRefine: false,
     resume: false,
     json: false,
+    allowLong: false,
+    debugEntities: false,
   };
 
   const positionals: string[] = [];
@@ -70,13 +75,21 @@ export function parseArgs(argv: string[]): ParsedArgs {
       args.json = true;
       continue;
     }
+    if (arg === "--allow-long") {
+      args.allowLong = true;
+      continue;
+    }
+    if (arg === "--debug-entities") {
+      args.debugEntities = true;
+      continue;
+    }
 
     if (VALUE_FLAGS.has(arg)) {
       const value = argv[i + 1];
-      if (!value || value.startsWith("--")) throw new ArgsError(`${arg} needs a value.`);
+      if (!value || value.startsWith("--")) throw new ArgsError(`[CLI] ${arg} needs a value → add a value after it, e.g. ${arg} <value>.`);
       i++;
       if (arg === "--depth") {
-        if (!isDepth(value)) throw new ArgsError(`--depth must be brief, standard or deep (got "${value}").`);
+        if (!isDepth(value)) throw new ArgsError(`[CLI] --depth must be brief, standard or deep (got "${value}") → use one of those three.`);
         args.depth = value;
       } else if (arg === "--lang") {
         args.lang = value;
@@ -84,13 +97,15 @@ export function parseArgs(argv: string[]): ParsedArgs {
         args.out = value;
       } else if (arg === "--cookies") {
         args.cookies = value;
+      } else if (arg === "--batch") {
+        args.batch = value;
       }
       continue;
     }
 
     if (arg.startsWith("--depth=")) {
       const value = arg.slice("--depth=".length);
-      if (!isDepth(value)) throw new ArgsError(`--depth must be brief, standard or deep (got "${value}").`);
+      if (!isDepth(value)) throw new ArgsError(`[CLI] --depth must be brief, standard or deep (got "${value}") → use one of those three.`);
       args.depth = value;
       continue;
     }
@@ -106,7 +121,11 @@ export function parseArgs(argv: string[]): ParsedArgs {
       args.cookies = arg.slice("--cookies=".length);
       continue;
     }
-    if (arg.startsWith("-")) throw new ArgsError(`Unknown option: ${arg}`);
+    if (arg.startsWith("--batch=")) {
+      args.batch = arg.slice("--batch=".length);
+      continue;
+    }
+    if (arg.startsWith("-")) throw new ArgsError(`[CLI] Unknown option: ${arg} → run videonotes --help for the full list.`);
 
     positionals.push(arg);
   }
@@ -126,13 +145,18 @@ export function parseArgs(argv: string[]): ParsedArgs {
       args.configKey = key;
       args.configValue = value;
     } else {
-      throw new ArgsError(`Unknown config action: ${action}`);
+      throw new ArgsError(`[CLI] Unknown config action: ${action} → use list, get, set or path.`);
     }
     return args;
   }
 
   if (first === "models") {
     args.command = "models";
+    return args;
+  }
+
+  if (first === "costs") {
+    args.command = "costs";
     return args;
   }
 
@@ -149,14 +173,19 @@ export const HELP_TEXT = `videonotes — turn a YouTube talk into clean study no
 
 USAGE
   videonotes <youtube-url> [options]
+  videonotes --batch <urls.txt> [options]
   videonotes config [list|get <key>|set <key> <value>|path]
   videonotes models            Download the local Qwen2 model (~1 GB)
+  videonotes costs             Show accumulated API cost estimates
 
 OPTIONS
   --depth <level>   brief | standard | deep        (default: standard)
   --lang <code>     target language, e.g. en, hi, es (default: from config)
   --out <dir>       output directory for masterpack, notes and PDF
   --cookies <file>  cookies.txt for age-restricted videos
+  --batch <file>    process a text file of URLs sequentially (one per line)
+  --allow-long      allow videos longer than maxVideoMinutes (default 180)
+  --debug-entities  write debug/entities-<id>.json and debug/merges.txt
   --dry-run         stop after the masterpack; skip the API and the PDF
   --force           send the masterpack even if it is over the token limit
   --no-refine       skip the local LLM refinement step

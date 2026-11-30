@@ -89,7 +89,7 @@ export async function prepareVideoDownload(input: {
       .readdirSync(workDir)
       .filter((f) => f.startsWith("video."))
       .find((f) => /\.(mp4|mkv|webm)$/i.test(f));
-    if (!file) throw new Error("The video could not be downloaded.");
+    if (!file) throw new Error("[FETCH] The video could not be downloaded: yt-dlp returned no file → check your connection, try --cookies, then retry.");
 
     const finalPath = path.join(VIDEO_DIR, `${id}.mp4`);
     fs.renameSync(path.join(workDir, file), finalPath);

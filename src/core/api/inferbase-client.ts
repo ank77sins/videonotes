@@ -4,6 +4,7 @@ import { complete } from "../../lib/llm";
 import type { Masterpack } from "../types";
 import { masterpackToText } from "../emit/masterpack";
 import { preflightTokens, type PreflightResult } from "./token-preflight";
+import { estimateCost, recordCost } from "./cost";
 import { buildMasterPrompt } from "../prompts/master-prompt";
 
 export class TokenBudgetError extends Error {
@@ -21,6 +22,32 @@ export class ApiCallError extends Error {
 }
 
 const RETRYABLE = /(429|rate limit|timed out|timeout|ECONNRESET|ETIMEDOUT|502|503|504)/i;
+
+let apiCallCount = 0;
+let apiCallKey: string | null = null;
+
+export function resetApiCallCount(): void {
+  apiCallCount = 0;
+  apiCallKey = null;
+}
+
+export function getApiCallCount(): number {
+  return apiCallCount;
+}
+
+function registerApiCall(key: string): number {
+  if (apiCallKey !== key) {
+    apiCallCount = 0;
+    apiCallKey = key;
+  }
+  apiCallCount++;
+  if (apiCallCount > 1) {
+    throw new ApiCallError(
+      `[API] Refusing a second API call for ${key}: v1 allows exactly one call per job → reuse the first response instead of calling again.`,
+    );
+  }
+  return apiCallCount;
+}
 
 function providerFor(config: Config): LlmProvider {
   if (!config.apiKey) return "none";
@@ -59,6 +86,9 @@ export interface FormatResult {
   provider: string;
   preflight: PreflightResult;
   attempts: number;
+  outputTokens: number;
+  costUsd: number;
+  apiCalls: number;
 }
 
 export async function formatMasterpack(options: FormatOptions): Promise<FormatResult> {
@@ -73,12 +103,12 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
   const llm = llmConfigFromConfig(config);
   if (llm.provider === "none" || !llm.apiKey) {
     throw new ApiCallError(
-      "No cloud API key configured. Run `videonotes config set apiKey <key>` or set INFERBASE_API_KEY.",
+      "[API] No cloud API key: the one formatting call needs a key → run `videonotes config set apiKey <key>` or set INFERBASE_API_KEY.",
     );
   }
   if ((llm.provider === "custom" || llm.provider === "gemini") && !llm.model?.trim()) {
     throw new ApiCallError(
-      "No model chosen. Run `videonotes config set apiModel <model-name>` or set INFERBASE_MODEL.",
+      "[API] No model chosen: the provider needs a model name → run `videonotes config set apiModel <model-name>` or set INFERBASE_MODEL.",
     );
   }
 
@@ -86,6 +116,8 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
     depth,
     targetLang,
     title: masterpack.title,
+    sourceCaptionType: masterpack.sourceCaptionType,
+    contentFlags: masterpack.contentFlags,
   });
 
   const messages = [
@@ -94,31 +126,48 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
   ];
 
   const maxTokens = Math.min(8000, Math.max(1200, Math.round(masterpack.compression.estimatedTokens * 0.9)));
-  const retries = options.retries ?? 2;
+  const retries = options.retries ?? 3;
+  const apiCalls = registerApiCall(`${masterpack.videoId}:${depth}`);
+  const outputTokens = maxTokens;
+  const costUsd = estimateCost(preflight.tokens, outputTokens);
 
   let attempts = 0;
   for (let attempt = 0; attempt <= retries; attempt++) {
     attempts = attempt + 1;
     try {
       const prose = await complete(llm, messages, { temperature: 0.2, maxTokens });
-      if (!prose.trim()) throw new ApiCallError("The API returned an empty response.");
-      return {
+      if (!prose.trim()) throw new ApiCallError("[API] The model returned an empty response → retry the job, or pick a different model.");
+      const result: FormatResult = {
         prose,
         tokens: preflight.tokens,
         model: llm.model ?? "default",
         provider: llm.provider,
         preflight,
         attempts,
+        outputTokens,
+        costUsd,
+        apiCalls,
       };
+      recordCost({
+        at: new Date().toISOString(),
+        videoId: masterpack.videoId,
+        depth,
+        inputTokens: preflight.tokens,
+        outputTokens,
+        costUsd,
+        provider: llm.provider,
+        model: llm.model ?? "default",
+      });
+      return result;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const canRetry = attempt < retries && RETRYABLE.test(message);
-      if (!canRetry) throw new ApiCallError(message);
+      if (!canRetry) throw new ApiCallError(`[API] Formatting failed: ${message} → check your API key, model name and network, then re-run with --resume.`);
       const waitMs = 2000 * Math.pow(2, attempt);
       options.onRetry?.(attempt + 1, waitMs, message.slice(0, 120));
       await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
   }
 
-  throw new ApiCallError("API call failed after retries.");
+  throw new ApiCallError("[API] Formatting failed after retries → check your provider status and re-run with --resume.");
 }

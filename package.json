@@ -11,6 +11,8 @@
     "start": "next start",
     "setup": "bash setup.sh",
     "typecheck": "NODE_OPTIONS=--max-old-space-size=1024 tsc --noEmit",
+    "test": "bun test",
+    "validate": "bun test/validation-battery.ts",
     "build:cli": "bun build src/cli/index.ts --target node --outfile dist/cli/index.mjs --external node-llama-cpp --external @huggingface/transformers --external onnxruntime-node --external tiktoken --external better-sqlite3 --external sharp --external pdfkit --external youtube-dl-exec --external ffmpeg-static --external fluent-ffmpeg --external bidi-js --external dejavu-fonts-ttf --external @expo-google-fonts/noto-sans-devanagari --external tesseract.js --external @google/genai --external groq-sdk --external ollama && chmod +x dist/cli/index.mjs",
     "videonotes": "bun src/cli/index.ts"
   },

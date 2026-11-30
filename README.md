@@ -6,6 +6,23 @@ slide screenshots with OCR, and the full transcript.
 Runs **entirely on your own computer**. No account, no cloud, no API key required.
 Your videos, transcripts, and PDFs never leave your machine.
 
+## Known Limitations (v1)
+
+- **Auto-generated captions are imperfect.** ASR mishears names, numbers and
+  technical terms; v1 flags the video but does not correct them.
+- **Code and math are preserved, not explained.** Detection sets a flag so the
+  formatter keeps identifiers and equations verbatim; it will not teach them.
+- **Hinglish is detected, not translated word-for-word.** The formatter
+  translates meaning; nuance can be lost.
+- **Videos longer than 180 minutes are rejected by default.** Use `--allow-long`
+  to override, but expect long runtimes and larger token bills.
+- **English is the only first-class source language.** Other languages rely on
+  caption quality and the formatter's translation.
+- **One cloud call only.** There is no multi-pass editing or fact-checking step.
+- **No slide or visual extraction.** v1 works from the transcript alone.
+- **Local refinement needs ~1 GB of RAM and disk.** It is skipped automatically
+  when memory is low, or with `--no-refine`.
+
 
 ---
 
@@ -37,6 +54,9 @@ videonotes https://www.youtube.com/watch?v=aircAruvnKk
 | `--resume` | Continue an interrupted job |
 | `--json` | Machine-readable result |
 | `--cookies <file>` | `cookies.txt` for age-restricted videos |
+| `--batch <file>` | Process a text file of URLs sequentially, writing `batch-report.json` |
+| `--allow-long` | Allow videos longer than `maxVideoMinutes` (default 180) |
+| `--debug-entities` | Write `debug/entities-<id>.json` and `debug/merges.txt` |
 
 ### Commands
 
@@ -64,8 +84,10 @@ FETCH -> SCRUB -> EMBED -> SEGMENT -> REFINE -> EMIT -> API -> PDF
 5. **REFINE** (optional) — local `Qwen2-1.5B-Instruct` Q4_K_M rewrites generic titles
    and translates. Skipped automatically on low memory or with `--no-refine`.
 6. **EMIT** — writes `masterpack.json` and a token-efficient `masterpack.txt`.
-7. **API** — **one** call to your provider, on the masterpack only. Preflight warns
-   above 8,000 tokens and refuses above 16,000 unless `--force`.
+7. **API** — **one** call to your provider, on the masterpack only. A token-budget
+   table is printed first; preflight warns above 8,000 tokens and refuses above
+   16,000 unless `--force`. The estimated cost is logged and accumulated in
+   `~/.videonotes/costs.json` (see `videonotes costs`).
 8. **PDF** — rendered locally with pdfkit; every timestamp is a clickable deep link.
 
 ### First run
@@ -88,31 +110,65 @@ batches so your laptop stays responsive.
 - Progress is real: it never jumps more than 5% except at stage boundaries, and the
   ETA is computed from measured throughput.
 
+### Debugging entity merges
+
+Pass `--debug-entities` to dump what the segmenter saw. It writes two files to
+`debug/` in the current directory:
+
+- `debug/entities-<videoId>.json` — every block, its timestamp, text and extracted entities.
+- `debug/merges.txt` — each canonical entity and the variants that were merged into it
+  (e.g. `neural networks <- neural networks | networks | neural`).
+
 ---
 
 ## Quick start
 
-You need [Node.js 20+](https://nodejs.org). That's it.
+You need [Node.js 20+](https://nodejs.org) (or [bun](https://bun.sh)). That's it.
 
 ```bash
 git clone https://github.com/ank77sins/videonotes.git
 cd videonotes
-./setup.sh          # macOS / Linux
+npm install
 ```
 
-On Windows, double-click **`setup.bat`** (or run it in a terminal).
-
-Then start it:
+Set your API key once (the single formatting call needs it):
 
 ```bash
-bun run dev     # if you have bun
-npm run dev     # otherwise
+npm run videonotes -- config set apiKey <your-key>
 ```
 
-Open **http://localhost:3000** → paste a YouTube link → done.
+Then turn a video into notes:
 
-> `setup.sh` / `setup.bat` check your environment, install dependencies, and tell you
-> exactly what (if anything) is missing.
+```bash
+npm run videonotes -- https://www.youtube.com/watch?v=aircAruvnKk
+```
+
+Outputs (`masterpack.json`, `masterpack.txt`, `notes.md`, `notes.pdf`) land in
+`~/.videonotes/cache/output/<videoId>-<depth>/`, or pass `--out <dir>`.
+
+**First run** downloads the embedding model (~85 MB) and, unless you pass
+`--no-refine`, the local Qwen2 model (~1 GB) — about **1.1 GB total** — once, into
+`~/.videonotes`.
+
+| Command | What it does |
+| --- | --- |
+| `npm run videonotes -- <url>` | Run the full pipeline on one video |
+| `npm run videonotes -- <url> --dry-run` | Stop after the masterpack (no API, no PDF) |
+| `npm run videonotes -- --batch urls.txt` | Run many URLs sequentially |
+| `npm run videonotes -- costs` | Show accumulated API cost estimates |
+| `npm run validate` | Run the validation battery (fill in URLs first) |
+| `npm test` | Unit tests (entity merge, rejection rules) |
+
+> Prefer the web app? `npm run dev`, then open **http://localhost:3000** → paste a link.
+
+---
+
+## Validation
+
+`npm run validate` runs `test/validation-battery.ts` against the fixtures in
+`test/validation-fixtures.ts`. Each fixture is scored 1–5 by hand; reports are
+written to `validation/<slug>/report.md` and summarised in `validation/index.md`.
+The v1 target is **12 of 20 fixtures scoring 3/5 or higher**.
 
 ---
 

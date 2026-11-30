@@ -7,9 +7,13 @@ import { scrub } from "./scrub";
 import { embedBlocks } from "./embed/embedder";
 import { readCache, writeCache } from "./embed/cache";
 import { buildOutline } from "./segment/outline-builder";
+import { extractEntities } from "./segment/entities";
+import { resolveEntities } from "./segment/fuzzy-match";
 import type { DraftChapter } from "./segment/cluster";
 import { buildMasterpack, masterpackToText, readMasterpack, writeMasterpack } from "./emit/masterpack";
-import { formatMasterpack, TokenBudgetError } from "./api/inferbase-client";
+import { formatMasterpack, TokenBudgetError, resetApiCallCount } from "./api/inferbase-client";
+import { formatTokenBudgetTable, DEFAULT_WARN_TOKENS, DEFAULT_FAIL_TOKENS } from "./api/token-preflight";
+import { formatUsd } from "./api/cost";
 import { renderMasterpackPdf } from "./pdf/renderer";
 import { canLoadLocalLLM, resolveThreads, shouldPauseForBattery, sleep } from "./config/cpu-guard";
 import { ensureModel, loadLocalModel, LocalLLMUnavailableError } from "./local-llm/model-loader";
@@ -36,6 +40,8 @@ export interface PipelineOptions {
   outputDir?: string;
   cookiesPath?: string;
   resume?: boolean;
+  allowLong?: boolean;
+  debugEntities?: boolean;
   onProgress?: (info: ProgressInfo) => void;
   onLog?: (message: string) => void;
 }
@@ -70,10 +76,44 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
+async function writeEntityDebug(embedded: EmbeddedBlock[], videoId: string): Promise<void> {
+  const debugDir = join(process.cwd(), "debug");
+  await mkdir(debugDir, { recursive: true });
+
+  const entities = extractEntities(embedded);
+  const groups = resolveEntities(entities.flatMap((entry) => entry.entities));
+
+  const payload = {
+    videoId,
+    generatedAt: new Date().toISOString(),
+    blocks: embedded.map((block, index) => ({
+      blockIdx: index,
+      start: block.start,
+      end: block.end,
+      text: block.text,
+      entities: entities[index]?.entities ?? [],
+    })),
+    groups,
+  };
+  await writeFile(join(debugDir, `entities-${videoId}.json`), `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+
+  const mergeLines = groups
+    .filter((group) => group.variants.length > 1)
+    .map((group) => `${group.canonical}  <-  ${group.variants.join(" | ")}`);
+  await writeFile(
+    join(debugDir, "merges.txt"),
+    `${mergeLines.length ? mergeLines.join("\n") : "No entity merges for this video."}\n`,
+    "utf8",
+  );
+}
+
 export async function runPipeline(config: Config, options: PipelineOptions): Promise<PipelineResult> {
+  resetApiCallCount();
   const log = options.onLog ?? (() => {});
   const videoId = parseVideoId(options.url);
-  if (!videoId) throw new Error(`Not a recognisable YouTube URL or video id: ${options.url}`);
+  if (!videoId) throw new Error(
+    `[FETCH] Could not read the video id: "${options.url}" is not a YouTube URL or id → paste a full youtube.com/watch?v=… link or the 11-character id.`,
+  );
 
   const depth = options.depth;
   const targetLang = options.targetLang ?? config.defaultTargetLang;
@@ -120,7 +160,12 @@ export async function runPipeline(config: Config, options: PipelineOptions): Pro
   const loadVideo = async (): Promise<FetchedVideo> => {
     if (!ctx.video) {
       log("Fetching transcript and metadata...");
-      ctx.video = await fetchVideo(options.url, { cookiesPath: options.cookiesPath, onWarn: log });
+      ctx.video = await fetchVideo(options.url, {
+        cookiesPath: options.cookiesPath,
+        onWarn: log,
+        maxVideoMinutes: config.maxVideoMinutes,
+        allowLong: options.allowLong,
+      });
     }
     return ctx.video;
   };
@@ -168,8 +213,14 @@ export async function runPipeline(config: Config, options: PipelineOptions): Pro
           markStage(job, "FETCH", "running");
           await saveJobState(statePath, job);
           const video = await loadVideo();
-          markStage(job, "FETCH", "done", `${video.segments.length} segments, ${video.sourceLang}`);
-          log(`Fetched ${video.segments.length} transcript segments (${video.sourceLang}).`);
+          markStage(job, "FETCH", "done", `${video.segments.length} segments, ${video.sourceLang}, ${video.sourceCaptionType ?? "manual"} captions`);
+          log(`Fetched ${video.segments.length} transcript segments (${video.sourceLang}, ${video.sourceCaptionType ?? "manual"} captions).`);
+          if (video.sourceCaptionType === "auto") {
+            log("Warning: captions are auto-generated (ASR). Names, numbers and technical terms may be wrong.");
+          }
+          if (video.contentFlags?.length) {
+            log(`Content flags: ${video.contentFlags.join(", ")}.`);
+          }
           tracker.set(1);
           await saveJobState(statePath, job);
           break;
@@ -209,6 +260,10 @@ export async function runPipeline(config: Config, options: PipelineOptions): Pro
           ctx.chapters = outline.chapters;
           ctx.passingMentions = outline.passingMentions;
           ctx.usedYouTubeChapters = outline.usedYouTubeChapters;
+          if (options.debugEntities) {
+            await writeEntityDebug(embedded, videoId);
+            log(`Wrote entity debug files to debug/entities-${videoId}.json and debug/merges.txt.`);
+          }
           markStage(job, "SEGMENT", "done", `${outline.chapters.length} chapters`);
           log(`Built ${outline.chapters.length} chapters via ${outline.usedYouTubeChapters ? "YouTube chapters" : "text tiling"}.`);
           tracker.set(1);
@@ -273,7 +328,9 @@ export async function runPipeline(config: Config, options: PipelineOptions): Pro
           const video = await loadVideo();
           const scrubbed = await loadScrubbed();
           const chapters = ctx.refined?.chapters ?? ctx.chapters;
-          if (!chapters) throw new Error("Outline missing before EMIT stage.");
+          if (!chapters) throw new Error(
+            "[EMIT] No outline in memory: the SEGMENT stage produced nothing → re-run without --resume, or check that the transcript was fetched.",
+          );
           const mp = buildMasterpack({
             video,
             scrub: scrubbed,
@@ -304,7 +361,16 @@ export async function runPipeline(config: Config, options: PipelineOptions): Pro
           }
           const mp = await readMasterpack(masterpackJsonPath);
           const text = await readFile(masterpackTxtPath, "utf8");
-          log("Calling the API once to format the masterpack...");
+          const breakdown = mp.compression.breakdown;
+          const table = formatTokenBudgetTable({
+            originalTokens: breakdown?.originalTokens ?? mp.compression.originalChars,
+            masterpackTokens: breakdown?.masterpackTokens ?? mp.compression.estimatedTokens,
+            apiTargetTokens: breakdown?.apiTargetTokens ?? mp.compression.estimatedTokens,
+            warnAt: DEFAULT_WARN_TOKENS,
+            failAt: DEFAULT_FAIL_TOKENS,
+          });
+          log(table);
+          log("API call (1/1): sending the masterpack for formatting.");
           const result = await formatMasterpack({
             config,
             masterpack: mp,
@@ -319,6 +385,9 @@ export async function runPipeline(config: Config, options: PipelineOptions): Pro
           job.artifacts.pdf = undefined;
           markStage(job, "API", "done", `${result.tokens} tokens, ${result.provider}`);
           log(`API returned ${result.prose.length.toLocaleString()} chars.`);
+          log(
+            `Estimated API cost: ${formatUsd(result.costUsd)} (${result.tokens.toLocaleString()} in / ${result.outputTokens.toLocaleString()} out).`,
+          );
           tracker.set(1);
           await saveJobState(statePath, job);
           break;

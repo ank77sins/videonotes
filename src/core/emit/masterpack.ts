@@ -7,6 +7,7 @@ import type {
   MasterpackChapter,
   ScrubResult,
 } from "../types";
+import { DEPTHS } from "../types";
 import { countTokens } from "../tokens";
 import { formatTimestamp } from "../../lib/youtube/url";
 import type { DraftChapter } from "../segment/cluster";
@@ -42,6 +43,14 @@ export function masterpackToText(mp: Masterpack): string {
   lines.push(
     `DURATION: ${formatTimestamp(mp.duration)} | LANG: ${mp.sourceLang}->${mp.targetLang} | DEPTH: ${mp.depth}`,
   );
+  if (mp.sourceCaptionType === "auto") {
+    lines.push(
+      "CAPTIONS: auto-generated (ASR) — expect misheard names, numbers and technical terms; do not invent corrections.",
+    );
+  }
+  if (mp.contentFlags?.length) {
+    lines.push(`CONTENT: ${mp.contentFlags.join(", ")}`);
+  }
   lines.push(
     `COMPRESSION: ${mp.compression.originalChars} -> ${mp.compression.masterpackChars} chars (~${mp.compression.estimatedTokens} tokens, ${mp.compression.savings} saved)`,
   );
@@ -81,6 +90,8 @@ export function buildMasterpack(input: BuildMasterpackInput): Masterpack {
   const { video, scrub, outline, depth, targetLang, passingMentions } = input;
 
   const originalChars = video.segments.reduce((sum, segment) => sum + segment.text.length, 0);
+  const originalText = video.segments.map((segment) => segment.text).join(" ");
+  const originalTokens = countTokens(originalText);
 
   const mp: Masterpack = {
     videoId: video.videoId,
@@ -89,6 +100,8 @@ export function buildMasterpack(input: BuildMasterpackInput): Masterpack {
     sourceLang: video.sourceLang,
     targetLang,
     depth,
+    sourceCaptionType: video.sourceCaptionType,
+    contentFlags: video.contentFlags ?? [],
     compression: {
       originalChars,
       masterpackChars: 0,
@@ -114,6 +127,12 @@ export function buildMasterpack(input: BuildMasterpackInput): Masterpack {
       masterpackChars,
       estimatedTokens,
       savings: `${Math.max(0, Math.round(ratio * 100))}%`,
+      breakdown: {
+        originalTokens,
+        masterpackTokens: estimatedTokens,
+        savingsPct: Math.max(0, Math.round(ratio * 100)),
+        apiTargetTokens: DEPTHS[depth].apiTargetTokens,
+      },
     };
   }
 

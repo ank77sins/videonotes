@@ -44,9 +44,36 @@ export function buildMasterPrompt(options: {
   depth: string;
   targetLang: string;
   title: string;
+  sourceCaptionType?: "auto" | "manual";
+  contentFlags?: string[];
 }): string {
+  const extra: string[] = [];
+
+  if (options.sourceCaptionType === "auto") {
+    extra.push(
+      "CAPTION NOTE: the transcript is auto-generated (ASR). Expect misheard names, numbers and technical terms. Keep them as written; never invent corrections.",
+    );
+  }
+
+  const flags = options.contentFlags ?? [];
+  if (flags.includes("code_heavy")) {
+    extra.push(
+      "CODE NOTE: this talk contains code. Preserve identifiers, commands and snippets verbatim; wrap them in backticks.",
+    );
+  }
+  if (flags.includes("math_heavy")) {
+    extra.push(
+      "MATH NOTE: this talk contains equations. Preserve symbols and expressions exactly; do not paraphrase them.",
+    );
+  }
+  if (flags.includes("hinglish")) {
+    extra.push(
+      "HINGLISH NOTE: the speaker mixes Hindi and English (Hinglish). Translate the meaning naturally into the target language; do not transliterate.",
+    );
+  }
+
   return `${MASTER_PROMPT}
----
+${extra.length ? `${extra.join("\n")}\n` : ""}---
 DEPTH: ${options.depth}
 TARGET LANGUAGE: ${options.targetLang}
 VIDEO TITLE: ${options.title}

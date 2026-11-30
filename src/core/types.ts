@@ -44,6 +44,10 @@ export interface Chapter {
   end_time: number;
 }
 
+export type CaptionType = "auto" | "manual";
+
+export type ContentFlag = "math_heavy" | "code_heavy" | "hinglish";
+
 export interface FetchedVideo {
   videoId: string;
   url: string;
@@ -57,6 +61,8 @@ export interface FetchedVideo {
   segments: TranscriptSegment[];
   sourceLang: string;
   sponsorRanges: { start: number; end: number }[];
+  sourceCaptionType?: CaptionType;
+  contentFlags?: ContentFlag[];
 }
 
 export interface Block {
@@ -107,11 +113,19 @@ export interface Masterpack {
   sourceLang: string;
   targetLang: string;
   depth: Depth;
+  sourceCaptionType?: CaptionType;
+  contentFlags?: ContentFlag[];
   compression: {
     originalChars: number;
     masterpackChars: number;
     estimatedTokens: number;
     savings: string;
+    breakdown?: {
+      originalTokens: number;
+      masterpackTokens: number;
+      savingsPct: number;
+      apiTargetTokens: number;
+    };
   };
   outline: MasterpackChapter[];
   droppedFluff: {

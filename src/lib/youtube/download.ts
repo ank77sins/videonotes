@@ -29,6 +29,6 @@ export async function downloadVideo(
 
   const files = fs.readdirSync(outDir).filter((f) => f.startsWith("video."));
   const match = files.find((f) => /\.(mp4|mkv|webm)$/i.test(f));
-  if (!match) throw new Error("Video download produced no output file.");
+  if (!match) throw new Error("[FETCH] Video download produced no output file: yt-dlp wrote nothing → check ffmpeg/yt-dlp installation and your network, then retry.");
   return path.join(outDir, match);
 }

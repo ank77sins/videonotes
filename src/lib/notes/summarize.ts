@@ -2,7 +2,7 @@ import { complete, isConfigured } from "../llm";
 import { extractiveKeyPoints } from "../llm/extractive";
 import { loadConfig } from "@/core/config/loader";
 import { runLocalStages, type LocalStagesResult } from "@/core/run-local";
-import { formatMasterpack } from "@/core/api/inferbase-client";
+import { formatMasterpack, resetApiCallCount } from "@/core/api/inferbase-client";
 import { masterpackToNotes } from "@/core/notes-adapter";
 import { detectLanguage } from "@/core/fetch/language-detect";
 import type { FetchedVideo } from "@/core/types";
@@ -598,6 +598,7 @@ export async function buildNotes(
   cfg: LlmConfig,
   onProgress?: (step: string, pct: number) => void,
 ): Promise<{ notes: NotesDocument; usedAi: boolean }> {
+  resetApiCallCount();
   onProgress?.("Preparing the transcript on this device", 4);
 
   const depth = mapDepth(options.depth);

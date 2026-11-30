@@ -1,12 +1,14 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { ArgsError, HELP_TEXT, parseArgs } from "./args";
 import { loadConfig, writeDefaultConfig } from "../core/config/loader";
 import { configPath } from "../core/config/paths";
 import type { Config } from "../core/config/defaults";
-import { runPipeline } from "../core/pipeline";
+import { runPipeline, type PipelineResult } from "../core/pipeline";
 import { ensureModel, MODEL_FILE, modelPath } from "../core/local-llm/model-loader";
 import { formatEta } from "../core/job/progress";
+import { summarizeCosts } from "../core/api/cost";
 
 const VERSION = "0.2.0";
 
@@ -43,16 +45,16 @@ function runConfig(action: string | undefined, key?: string, value?: string): nu
     return 0;
   }
   if (action === "get") {
-    if (!key) throw new ArgsError("config get needs a key.");
+    if (!key) throw new ArgsError("[CLI] config get needs a key → run videonotes config get <key>.");
     const config = loadConfig() as unknown as Record<string, unknown>;
-    if (!(key in config)) throw new ArgsError(`Unknown config key: ${key}`);
+    if (!(key in config)) throw new ArgsError(`[CLI] Unknown config key: ${key} → run videonotes config list to see valid keys.`);
     console.log(JSON.stringify(maskSecret(key, config[key])));
     return 0;
   }
   if (action === "set") {
-    if (!key || value === undefined) throw new ArgsError("config set needs a key and a value.");
+    if (!key || value === undefined) throw new ArgsError("[CLI] config set needs a key and a value → run videonotes config set <key> <value>.");
     const defaults = loadConfig() as unknown as Record<string, unknown>;
-    if (!(key in defaults)) throw new ArgsError(`Unknown config key: ${key}`);
+    if (!(key in defaults)) throw new ArgsError(`[CLI] Unknown config key: ${key} → run videonotes config list to see valid keys.`);
     let parsed: unknown = value;
     if (/^-?\d+$/.test(value)) parsed = Number(value);
     else if (value === "true") parsed = true;
@@ -72,7 +74,7 @@ function runConfig(action: string | undefined, key?: string, value?: string): nu
     console.log(`Set ${key}.`);
     return 0;
   }
-  throw new ArgsError(`Unknown config action: ${action}`);
+  throw new ArgsError(`[CLI] Unknown config action: ${action} → use list, get, set or path.`);
 }
 
 async function runModels(): Promise<number> {
@@ -104,7 +106,7 @@ function printProgress(info: { stage: string; overallPct: number; etaSeconds: nu
 }
 
 async function runJob(parsed: ReturnType<typeof parseArgs>): Promise<number> {
-  if (!parsed.url) throw new ArgsError("Give me a YouTube URL. Try `videonotes --help`.");
+  if (!parsed.url) throw new ArgsError("[CLI] No URL given → run videonotes <youtube-url>, or videonotes --help.");
 
   const config = loadConfig(envOverrides());
   const isTty = process.stdout.isTTY;
@@ -119,6 +121,8 @@ async function runJob(parsed: ReturnType<typeof parseArgs>): Promise<number> {
     outputDir: parsed.out,
     cookiesPath: parsed.cookies,
     resume: parsed.resume,
+    allowLong: parsed.allowLong,
+    debugEntities: parsed.debugEntities,
     onLog: isTty && !parsed.json ? (message) => process.stderr.write(`\r${" ".repeat(70)}\r${message}\n`) : undefined,
     onProgress: isTty && !parsed.json ? printProgress : undefined,
   });
@@ -154,6 +158,90 @@ async function runJob(parsed: ReturnType<typeof parseArgs>): Promise<number> {
   return 0;
 }
 
+interface BatchEntry {
+  url: string;
+  status: "done" | "failed" | "skipped";
+  jobDir?: string;
+  pdf?: string | null;
+  error?: string;
+  ms: number;
+}
+
+async function runBatch(parsed: ReturnType<typeof parseArgs>): Promise<number> {
+  const file = parsed.batch;
+  if (!file) throw new ArgsError("[CLI] --batch needs a path: give a text file with one URL per line → e.g. videonotes --batch urls.txt.");
+  if (!existsSync(file)) {
+    throw new ArgsError(`[CLI] Batch file not found: ${file} → create a text file with one YouTube URL per line.`);
+  }
+
+  const urls = readFileSync(file, "utf8")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"));
+
+  if (!urls.length) {
+    throw new ArgsError(`[CLI] Batch file is empty: ${file} → add one YouTube URL per line.`);
+  }
+
+  const config = loadConfig(envOverrides());
+  const results: BatchEntry[] = [];
+  const outDir = parsed.out ?? join(process.cwd(), "outputs");
+
+  console.log(`Batch: ${urls.length} URL(s), sequential, output under ${outDir}\n`);
+
+  for (let i = 0; i < urls.length; i++) {
+    const url = urls[i];
+    const label = `[${i + 1}/${urls.length}] ${url}`;
+    console.log(label);
+    const started = Date.now();
+    try {
+      const result = await runPipeline(config, {
+        url,
+        depth: parsed.depth,
+        targetLang: parsed.lang,
+        dryRun: parsed.dryRun,
+        force: parsed.force,
+        noRefine: parsed.noRefine,
+        outputDir: parsed.out,
+        cookiesPath: parsed.cookies,
+        resume: parsed.resume,
+        allowLong: parsed.allowLong,
+        debugEntities: parsed.debugEntities,
+        onLog: (message) => process.stderr.write(`    ${message}\n`),
+      });
+      results.push({
+        url,
+        status: "done",
+        jobDir: result.jobDir,
+        pdf: result.pdfPath ?? null,
+        ms: Date.now() - started,
+      });
+      console.log(`    done in ${((Date.now() - started) / 1000).toFixed(1)}s\n`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      results.push({ url, status: "failed", error: message, ms: Date.now() - started });
+      console.log(`    FAILED: ${message}\n`);
+    }
+  }
+
+  const report = {
+    generatedAt: new Date().toISOString(),
+    depth: parsed.depth,
+    total: results.length,
+    done: results.filter((entry) => entry.status === "done").length,
+    failed: results.filter((entry) => entry.status === "failed").length,
+    results,
+  };
+
+  mkdirSync(outDir, { recursive: true });
+  const reportPath = join(outDir, "batch-report.json");
+  writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+
+  console.log(`Batch report: ${reportPath}`);
+  console.log(`  ${report.done} done, ${report.failed} failed, ${report.total} total`);
+  return report.failed > 0 ? 1 : 0;
+}
+
 async function main(): Promise<number> {
   const parsed = parseArgs(process.argv.slice(2));
 
@@ -170,6 +258,13 @@ async function main(): Promise<number> {
   }
   if (parsed.command === "models") {
     return runModels();
+  }
+  if (parsed.command === "costs") {
+    console.log(summarizeCosts());
+    return 0;
+  }
+  if (parsed.batch) {
+    return runBatch(parsed);
   }
   return runJob(parsed);
 }

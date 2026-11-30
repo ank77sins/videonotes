@@ -89,6 +89,14 @@ function cover(doc: PDFKit.PDFDocument, fonts: RegisteredFonts, mp: Masterpack, 
     width: CONTENT_WIDTH,
   });
   doc.link(PAGE.margin, doc.y - 2, CONTENT_WIDTH, 14, `https://www.youtube.com/watch?v=${mp.videoId}`);
+  doc.moveDown(0.3);
+  doc.fillColor(COLORS.faint).font(fonts.body).fontSize(8);
+  doc.text(
+    `Generated ${new Date().toLocaleDateString("en-GB", { year: "numeric", month: "long", day: "numeric" })}`,
+    PAGE.margin,
+    doc.y,
+    { width: CONTENT_WIDTH },
+  );
 
   const fluff = mp.droppedFluff;
   doc.y = pageBottom(doc) - 70;
@@ -113,19 +121,39 @@ function contentsPage(doc: PDFKit.PDFDocument, fonts: RegisteredFonts, mp: Maste
 
   mp.outline.forEach((chapter, index) => {
     ensureSpace(doc, 22);
+    const rowY = doc.y;
     doc.fillColor(COLORS.accent).font(fonts.bodyBold).fontSize(9);
-    doc.text(`${index + 1}.`, PAGE.margin, doc.y, { width: 22, lineBreak: false });
+    doc.text(`${index + 1}.`, PAGE.margin, rowY, { width: 22, lineBreak: false });
     doc.fillColor(COLORS.ink).font(fonts.bodyBold).fontSize(10);
-    doc.text(chapter.chapter, PAGE.margin + 24, doc.y, { width: CONTENT_WIDTH - 100 });
+    doc.text(chapter.chapter, PAGE.margin + 24, rowY, { width: CONTENT_WIDTH - 100 });
     doc.fillColor(COLORS.muted).font(fonts.body).fontSize(8.5);
     doc.text(
       `${formatTimestamp(chapter.timeRange[0])} - ${formatTimestamp(chapter.timeRange[1])}`,
       PAGE.margin + CONTENT_WIDTH - 90,
-      doc.y - 12,
+      rowY,
       { width: 90, align: "right" },
     );
+    doc.link(
+      PAGE.margin,
+      rowY,
+      CONTENT_WIDTH,
+      16,
+      `https://www.youtube.com/watch?v=${mp.videoId}&t=${Math.floor(chapter.timeRange[0])}s`,
+    );
+    doc.y = rowY + 16;
     doc.moveDown(0.5);
   });
+}
+
+function looksLikeCode(paragraph: string): boolean {
+  if (/^\s*```/.test(paragraph)) return true;
+  const body = paragraph.replace(/^```[a-zA-Z0-9]*\n?/, "").replace(/```\s*$/, "");
+  const lines = body.split("\n").filter((line) => line.trim());
+  if (!lines.length) return false;
+  const codeLines = lines.filter((line) =>
+    /=>|::|[{};]\s*$|^\s*(function|const|let|var|class|def|import|export|return|SELECT|INSERT|CREATE|print|console\.|if\s*\(|for\s*\()/.test(line),
+  ).length;
+  return codeLines / lines.length > 0.4;
 }
 
 function proseSection(doc: PDFKit.PDFDocument, fonts: RegisteredFonts, prose: string): void {
@@ -158,6 +186,26 @@ function proseSection(doc: PDFKit.PDFDocument, fonts: RegisteredFonts, prose: st
       continue;
     }
     ensureSpace(doc, 36);
+    if (looksLikeCode(paragraph)) {
+      const code = paragraph
+        .replace(/^```[a-zA-Z0-9]*\n?/, "")
+        .replace(/```\s*$/, "")
+        .replace(/\*\*(.+?)\*\*/g, "$1");
+      ensureSpace(doc, 60);
+      const startY = doc.y;
+      const lines = code.split("\n").length;
+      doc.save();
+      doc.roundedRect(PAGE.margin - 4, startY - 4, CONTENT_WIDTH + 8, Math.min(520, lines * 12 + 12), 4).fill(COLORS.panel);
+      doc.restore();
+      doc.fillColor(COLORS.body).font(fonts.mono).fontSize(8.8);
+      doc.text(code, PAGE.margin, startY, {
+        width: CONTENT_WIDTH,
+        lineGap: 2,
+        align: "left",
+      });
+      doc.moveDown(0.6);
+      continue;
+    }
     writeText(doc, fonts, paragraph.replace(/\*\*(.+?)\*\*/g, "$1"), {
       x: PAGE.margin,
       width: CONTENT_WIDTH,
