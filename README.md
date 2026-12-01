@@ -158,21 +158,34 @@ Pass `--debug-entities` to dump what the segmenter saw. It writes two files to
 
 ## Quick start
 
-You need [Node.js 20+](https://nodejs.org) (or [bun](https://bun.sh)). That's it.
+You need [Node.js 20+](https://nodejs.org) (or [bun](https://bun.sh)). That's it —
+no database, account, or API key is required to start.
 
 ```bash
 git clone https://github.com/ank77sins/videonotes.git
 cd videonotes
 npm install
+npm run dev
 ```
 
-Set your API key once (the single formatting call needs it):
+Open **http://localhost:3000** and paste a YouTube link. Everything runs on your machine.
+
+`package-lock.json` is committed, so `npm install` resolves the exact same dependency
+tree every time. Using [bun](https://bun.sh)? `bun install` works too — it uses `bun.lock`.
+
+**Something looks broken after a pull?** Clear the stale install and cache:
 
 ```bash
-npm run videonotes -- config set apiKey <your-key>
+rm -rf node_modules .next
+npm install
+npm run dev
 ```
 
-Then turn a video into notes:
+That resolves nearly every `Module not found` error.
+
+### CLI
+
+Prefer the terminal? The same pipeline is a command:
 
 ```bash
 npm run videonotes -- https://www.youtube.com/watch?v=aircAruvnKk
@@ -180,6 +193,12 @@ npm run videonotes -- https://www.youtube.com/watch?v=aircAruvnKk
 
 Outputs (`masterpack.json`, `masterpack.txt`, `notes.md`, `notes.pdf`) land in
 `~/.videonotes/cache/output/<videoId>-<depth>/`, or pass `--out <dir>`.
+
+For AI-written notes (optional), open **Settings** in the web app, or set a key once:
+
+```bash
+npm run videonotes -- config set apiKey <your-key>
+```
 
 **First run** downloads the embedding model (~85 MB) and, unless you pass
 `--no-refine`, the local Qwen2 model (~1 GB) — about **1.1 GB total** — once, into
@@ -193,8 +212,6 @@ Outputs (`masterpack.json`, `masterpack.txt`, `notes.md`, `notes.pdf`) land in
 | `npm run videonotes -- costs` | Show accumulated API cost estimates |
 | `npm run validate` | Run the validation battery (fill in URLs first) |
 | `npm test` | Unit tests (entity merge, rejection rules) |
-
-> Prefer the web app? `npm run dev`, then open **http://localhost:3000** → paste a link.
 
 ---
 

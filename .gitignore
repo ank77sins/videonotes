@@ -3,8 +3,8 @@
 # dependencies
 /node_modules
 
-# lock files (using bun)
-package-lock.json
+# lock files
+# bun.lock (bun) and package-lock.json (npm) are both committed for reproducible installs
 yarn.lock
 pnpm-lock.yaml
 
