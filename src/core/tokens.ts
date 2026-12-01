@@ -1,4 +1,4 @@
-import { get_encoding, type Tiktoken } from "tiktoken";
+import { getEncoding, type Tiktoken } from "js-tiktoken";
 
 let encoder: Tiktoken | null = null;
 let encoderFailed = false;
@@ -7,7 +7,7 @@ function getEncoder(): Tiktoken | null {
   if (encoder) return encoder;
   if (encoderFailed) return null;
   try {
-    encoder = get_encoding("cl100k_base");
+    encoder = getEncoding("cl100k_base");
     return encoder;
   } catch {
     encoderFailed = true;
@@ -26,12 +26,5 @@ export function countTokens(text: string): number {
 }
 
 export function freeEncoder(): void {
-  if (encoder) {
-    try {
-      encoder.free();
-    } catch {
-      // ignore
-    }
-    encoder = null;
-  }
+  encoder = null;
 }

@@ -25,6 +25,10 @@ const nextConfig: NextConfig = {
     'youtube-dl-exec',
     'pdfkit',
     'sharp',
+    '@huggingface/transformers',
+    'node-llama-cpp',
+    'youtube-transcript',
+    'onnxruntime-node',
   ],
   typescript: {
     ignoreBuildErrors: true,

@@ -13,7 +13,7 @@
     "typecheck": "NODE_OPTIONS=--max-old-space-size=1024 tsc --noEmit",
     "test": "bun test",
     "validate": "bun test/validation-battery.ts",
-    "build:cli": "bun build src/cli/index.ts --target node --outfile dist/cli/index.mjs --external node-llama-cpp --external @huggingface/transformers --external onnxruntime-node --external tiktoken --external better-sqlite3 --external sharp --external pdfkit --external youtube-dl-exec --external ffmpeg-static --external fluent-ffmpeg --external bidi-js --external dejavu-fonts-ttf --external @expo-google-fonts/noto-sans-devanagari --external tesseract.js --external @google/genai --external groq-sdk --external ollama && chmod +x dist/cli/index.mjs",
+    "build:cli": "bun build src/cli/index.ts --target node --outfile dist/cli/index.mjs --external node-llama-cpp --external @huggingface/transformers --external onnxruntime-node --external js-tiktoken --external better-sqlite3 --external sharp --external pdfkit --external youtube-dl-exec --external ffmpeg-static --external fluent-ffmpeg --external bidi-js --external dejavu-fonts-ttf --external @expo-google-fonts/noto-sans-devanagari --external tesseract.js --external @google/genai --external groq-sdk --external ollama && chmod +x dist/cli/index.mjs",
     "videonotes": "bun src/cli/index.ts"
   },
   "dependencies": {
@@ -81,7 +81,7 @@
     "tailwind-merge": "^3.4.0",
     "tailwindcss-animate": "^1.0.7",
     "tesseract.js": "^7.0.0",
-    "tiktoken": "^1.0.22",
+    "js-tiktoken": "^1.0.15",
     "vaul": "^1.1.2",
     "youtube-dl-exec": "^3.1.20",
     "youtube-transcript": "^1.3.1",
