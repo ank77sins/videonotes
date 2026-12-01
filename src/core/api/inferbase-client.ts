@@ -1,11 +1,13 @@
 import type { Config } from "../config/defaults";
 import type { LlmConfig, LlmProvider } from "../../lib/types";
-import { complete } from "../../lib/llm";
+import { complete, isConfigured } from "../../lib/llm";
 import type { Masterpack } from "../types";
 import { masterpackToText } from "../emit/masterpack";
 import { preflightTokens, type PreflightResult } from "./token-preflight";
 import { estimateCost, recordCost } from "./cost";
 import { buildMasterPrompt } from "../prompts/master-prompt";
+import { getDepthTier } from "../config/depth-tiers";
+import { detectLanguageWithConfidence, normalizeLang } from "../fetch/language-detect";
 
 export class TokenBudgetError extends Error {
   constructor(message: string, readonly preflight: PreflightResult) {
@@ -22,6 +24,8 @@ export class ApiCallError extends Error {
 }
 
 const RETRYABLE = /(429|rate limit|timed out|timeout|ECONNRESET|ETIMEDOUT|502|503|504)/i;
+
+export const MAX_INPUT_TOKENS_PER_CALL = 14000;
 
 let apiCallCount = 0;
 let apiCallCap = Number.POSITIVE_INFINITY;
@@ -68,9 +72,65 @@ export function llmConfigFromConfig(config: Config): LlmConfig {
     baseUrl:
       provider === "custom"
         ? config.apiBaseUrl ?? "https://api.inferbase.ai/v1"
-        : undefined,
-    model: config.apiModel ?? undefined,
+        : provider === "freellmapi"
+          ? process.env.FREELLMAPI_BASE_URL || "https://api.freellmapi.com/v1"
+          : undefined,
+    model: config.apiModel ?? (provider === "freellmapi" ? process.env.FREELLMAPI_MODEL || "default" : undefined),
   };
+}
+
+function envKeyFor(name: string): string | undefined {
+  switch (name) {
+    case "freellmapi":
+      return process.env.FREELLMAPI_API_KEY;
+    case "inferbase":
+      return process.env.INFERBASE_API_KEY;
+    case "groq":
+      return process.env.GROQ_API_KEY;
+    case "openrouter":
+      return process.env.OPENROUTER_API_KEY;
+    case "nvidia":
+      return process.env.NVIDIA_API_KEY;
+    case "gemini":
+      return process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+    default:
+      return undefined;
+  }
+}
+
+function candidateChain(config: Config): { chain: LlmConfig[]; skipped: string[] } {
+  const chain: LlmConfig[] = [];
+  const skipped: string[] = [];
+  const primary = llmConfigFromConfig(config);
+  if (isConfigured(primary) && primary.provider !== "none") chain.push(primary);
+
+  for (const name of config.providerFallback ?? []) {
+    if (name === "local-only") break;
+    if (name === config.apiProvider) continue;
+    const key = envKeyFor(name);
+    if (!key) {
+      skipped.push(name);
+      continue;
+    }
+    if (name === "freellmapi") {
+      chain.push({
+        provider: "freellmapi",
+        apiKey: key,
+        baseUrl: process.env.FREELLMAPI_BASE_URL || "https://api.freellmapi.com/v1",
+        model: process.env.FREELLMAPI_MODEL || "default",
+      });
+    } else if (name === "inferbase") {
+      chain.push({
+        provider: "custom",
+        apiKey: key,
+        baseUrl: process.env.INFERBASE_BASE_URL || "https://api.inferbase.ai/v1",
+        model: process.env.INFERBASE_MODEL || undefined,
+      });
+    } else {
+      chain.push({ provider: name as LlmProvider, apiKey: key });
+    }
+  }
+  return { chain, skipped };
 }
 
 export interface FormatOptions {
@@ -83,6 +143,7 @@ export interface FormatOptions {
   retries?: number;
   chunkIndex?: number;
   onRetry?: (attempt: number, waitMs: number, reason: string) => void;
+  onLog?: (message: string) => void;
 }
 
 export interface FormatResult {
@@ -95,6 +156,9 @@ export interface FormatResult {
   outputTokens: number;
   costUsd: number;
   apiCalls: number;
+  detectedLang: string;
+  languageMismatch: boolean;
+  overBudget: boolean;
 }
 
 export async function formatMasterpack(options: FormatOptions): Promise<FormatResult> {
@@ -102,20 +166,31 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
   const text = options.text ?? masterpackToText(masterpack);
 
   const preflight = preflightTokens(text, { force: options.force });
-  if (preflight.blocked) {
-    throw new TokenBudgetError(preflight.message, preflight);
+  if (preflight.tokens > MAX_INPUT_TOKENS_PER_CALL) {
+    throw new TokenBudgetError(
+      `[API] Chunk exceeds token budget: ${preflight.tokens} tokens > ${MAX_INPUT_TOKENS_PER_CALL} limit. ` +
+        `This means chunking failed. Video duration / chunk count produced an oversized masterpack. ` +
+        `Reduce --chunk-minutes or increase compression level.`,
+      preflight,
+    );
   }
 
-  const llm = llmConfigFromConfig(config);
-  if (llm.provider === "none" || !llm.apiKey) {
-    throw new ApiCallError(
-      "[API] No cloud API key: the one formatting call needs a key → run `videonotes config set apiKey <key>` or set INFERBASE_API_KEY.",
+  const tier = getDepthTier(depth as Masterpack["depth"]);
+  const overBudget = preflight.tokens > tier.apiTokenBudget;
+  if (overBudget) {
+    options.onLog?.(
+      `[API] Masterpack is ~${preflight.tokens} tokens, above the ${depth} budget of ${tier.apiTokenBudget}; still under the hard ${MAX_INPUT_TOKENS_PER_CALL} cap.`,
     );
   }
-  if ((llm.provider === "custom" || llm.provider === "gemini") && !llm.model?.trim()) {
+
+  const { chain, skipped } = candidateChain(config);
+  if (!chain.length) {
     throw new ApiCallError(
-      "[API] No model chosen: the provider needs a model name → run `videonotes config set apiModel <model-name>` or set INFERBASE_MODEL.",
+      "[API] No cloud API key: the one formatting call needs a key → run `videonotes config set apiKey <key>` or set INFERBASE_API_KEY / FREELLMAPI_API_KEY.",
     );
+  }
+  if (skipped.length) {
+    options.onLog?.(`[API] Provider fallback skipped (no key): ${skipped.join(", ")}`);
   }
 
   const system = buildMasterPrompt({
@@ -137,44 +212,69 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
   const apiCalls = registerApiCall(`${masterpack.videoId}:${depth}:chunk:${chunkIndex}`);
   const outputTokens = maxTokens;
   const costUsd = estimateCost(preflight.tokens, outputTokens);
+  const targetBase = normalizeLang(targetLang);
 
   let attempts = 0;
-  for (let attempt = 0; attempt <= retries; attempt++) {
-    attempts = attempt + 1;
-    try {
-      const prose = await complete(llm, messages, { temperature: 0.2, maxTokens });
-      if (!prose.trim()) throw new ApiCallError("[API] The model returned an empty response → retry the job, or pick a different model.");
-      const result: FormatResult = {
-        prose,
-        tokens: preflight.tokens,
-        model: llm.model ?? "default",
-        provider: llm.provider,
-        preflight,
-        attempts,
-        outputTokens,
-        costUsd,
-        apiCalls,
-      };
-      recordCost({
-        at: new Date().toISOString(),
-        videoId: masterpack.videoId,
-        depth,
-        inputTokens: preflight.tokens,
-        outputTokens,
-        costUsd,
-        provider: llm.provider,
-        model: llm.model ?? "default",
-      });
-      return result;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const canRetry = attempt < retries && RETRYABLE.test(message);
-      if (!canRetry) throw new ApiCallError(`[API] Formatting failed: ${message} → check your API key, model name and network, then re-run with --resume.`);
-      const waitMs = 2000 * Math.pow(2, attempt);
-      options.onRetry?.(attempt + 1, waitMs, message.slice(0, 120));
-      await new Promise((resolve) => setTimeout(resolve, waitMs));
+  let lastError = "";
+  for (let ci = 0; ci < chain.length; ci++) {
+    const llm = chain[ci];
+    if (ci > 0) {
+      options.onLog?.(
+        `[API] Primary provider failed (${lastError.slice(0, 120)}); falling back to ${llm.provider}.`,
+      );
+    }
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      attempts = attempt + 1;
+      try {
+        const prose = await complete(llm, messages, { temperature: 0.2, maxTokens });
+        if (!prose.trim()) throw new ApiCallError("[API] The model returned an empty response → retry the job, or pick a different model.");
+
+        const guess = detectLanguageWithConfidence(prose.slice(0, 500));
+        const languageMismatch = targetBase !== "und" && normalizeLang(guess.lang) !== targetBase && guess.confidence >= 0.3;
+        if (languageMismatch) {
+          options.onLog?.(
+            `[API] WARNING: output language looks like "${guess.lang}" but target was "${targetLang}". The notes may not be fully translated.`,
+          );
+        }
+
+        const result: FormatResult = {
+          prose,
+          tokens: preflight.tokens,
+          model: llm.model ?? "default",
+          provider: llm.provider,
+          preflight,
+          attempts,
+          outputTokens,
+          costUsd,
+          apiCalls,
+          detectedLang: guess.lang,
+          languageMismatch,
+          overBudget,
+        };
+        recordCost({
+          at: new Date().toISOString(),
+          videoId: masterpack.videoId,
+          depth,
+          inputTokens: preflight.tokens,
+          outputTokens,
+          costUsd,
+          provider: llm.provider,
+          model: llm.model ?? "default",
+        });
+        return result;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        lastError = message;
+        const canRetry = attempt < retries && RETRYABLE.test(message);
+        if (!canRetry) break;
+        const waitMs = 2000 * Math.pow(2, attempt);
+        options.onRetry?.(attempt + 1, waitMs, message.slice(0, 120));
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+      }
     }
   }
 
-  throw new ApiCallError("[API] Formatting failed after retries → check your provider status and re-run with --resume.");
+  throw new ApiCallError(
+    `[API] Formatting failed on every provider (${lastError.slice(0, 160)}) → check your API key, model name and network, then re-run with --resume.`,
+  );
 }

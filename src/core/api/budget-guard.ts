@@ -4,6 +4,7 @@ export type BudgetProvider =
   | "groq"
   | "gemini"
   | "openrouter"
+  | "freellmapi"
   | "custom";
 
 export interface BudgetCheck {
@@ -20,6 +21,7 @@ const KNOWN_PROVIDERS: readonly BudgetProvider[] = [
   "groq",
   "gemini",
   "openrouter",
+  "freellmapi",
   "custom",
 ];
 
@@ -37,6 +39,7 @@ export function checkApiBudget(totalCalls: number, provider: string): BudgetChec
     groq: null,
     gemini: null,
     openrouter: null,
+    freellmapi: null,
     custom: null,
   };
 

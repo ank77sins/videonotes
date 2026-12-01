@@ -1,4 +1,4 @@
-export type Depth = "brief" | "standard" | "deep";
+export type Depth = "cheatsheet" | "brief" | "standard" | "deep" | "exhaustive";
 
 export interface DepthProfile {
   label: string;
@@ -8,6 +8,12 @@ export interface DepthProfile {
 }
 
 export const DEPTHS: Record<Depth, DepthProfile> = {
+  cheatsheet: {
+    label: "Cheatsheet",
+    sentenceKeep: 0.1,
+    apiTargetTokens: 1000,
+    pdfPages: "1",
+  },
   brief: {
     label: "Brief",
     sentenceKeep: 0.25,
@@ -26,10 +32,22 @@ export const DEPTHS: Record<Depth, DepthProfile> = {
     apiTargetTokens: 8000,
     pdfPages: "8-15",
   },
+  exhaustive: {
+    label: "Exhaustive",
+    sentenceKeep: 0.9,
+    apiTargetTokens: 12000,
+    pdfPages: "20+",
+  },
 };
 
 export function isDepth(value: unknown): value is Depth {
-  return value === "brief" || value === "standard" || value === "deep";
+  return (
+    value === "cheatsheet" ||
+    value === "brief" ||
+    value === "standard" ||
+    value === "deep" ||
+    value === "exhaustive"
+  );
 }
 
 export interface TranscriptSegment {

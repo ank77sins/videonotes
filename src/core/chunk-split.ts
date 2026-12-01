@@ -49,8 +49,7 @@ export function splitByTime(segments: TranscriptSegment[], chunkSeconds: number)
   return mergeTinyWindows(windows, span);
 }
 
-export function chaptersForWindow(chapters: Chapter[], start: number, end: number): Chapter[] {
-  return chapters
+export function chaptersForWindow(chapters: Chapter[], start: number, end: number): Chapter[] {  return chapters
     .filter((chapter) => chapter.end_time > start && chapter.start_time < end)
     .map((chapter) => ({
       ...chapter,
@@ -58,4 +57,30 @@ export function chaptersForWindow(chapters: Chapter[], start: number, end: numbe
       end_time: Math.min(chapter.end_time, end),
     }))
     .filter((chapter) => chapter.end_time > chapter.start_time);
+}
+
+export function splitWindowInHalf(window: TimeWindow): [TimeWindow, TimeWindow] | null {
+  if (window.segments.length < 2) return null;
+  const mid = (window.start + window.end) / 2;
+  const left: TranscriptSegment[] = [];
+  const right: TranscriptSegment[] = [];
+  for (const segment of window.segments) {
+    if (segment.start < mid) left.push(segment);
+    else right.push(segment);
+  }
+  if (!left.length || !right.length) {
+    const half = Math.ceil(window.segments.length / 2);
+    left.length = 0;
+    right.length = 0;
+    window.segments.slice(0, half).forEach((s) => left.push(s));
+    window.segments.slice(half).forEach((s) => right.push(s));
+  }
+  if (!left.length || !right.length) return null;
+
+  const make = (segments: TranscriptSegment[]): TimeWindow => {
+    const start = segments[0].start;
+    const end = segments.reduce((max, s) => Math.max(max, s.start + s.dur), start);
+    return { start, end, segments };
+  };
+  return [make(left), make(right)];
 }

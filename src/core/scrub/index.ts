@@ -2,6 +2,7 @@ import type { FetchedVideo, ScrubResult } from "../types";
 import { trimSponsors } from "./sponsor-trim";
 import { normalizeBlocks } from "./normalize";
 import { stripFillers } from "./fluff";
+import { stripMetaCommentary } from "./meta-commentary";
 import { dedupeBlocks } from "./dedupe";
 
 export function scrub(video: FetchedVideo): ScrubResult {
@@ -14,7 +15,9 @@ export function scrub(video: FetchedVideo): ScrubResult {
     .map((block) => {
       const { text, removed } = stripFillers(block.text);
       fillerWordsRemoved += removed;
-      return { ...block, text };
+      const meta = stripMetaCommentary(text);
+      fillerWordsRemoved += meta.removed;
+      return { ...block, text: meta.text };
     })
     .filter((block) => block.text.length >= 20);
 

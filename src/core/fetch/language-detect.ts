@@ -27,15 +27,21 @@ const LATIN_HINTS: { lang: string; words: Set<string> }[] = [
   },
 ];
 
-export function detectLanguage(text: string): string {
+export interface LanguageGuess {
+  lang: string;
+  confidence: number;
+}
+
+export function detectLanguageWithConfidence(text: string): LanguageGuess {
   const sample = text.slice(0, 6000);
-  if (!sample.trim()) return "en";
+  if (!sample.trim()) return { lang: "und", confidence: 0 };
 
   const letters = (sample.match(/[\p{L}]/gu) ?? []).length || 1;
 
   for (const { lang, re } of SCRIPTS) {
     const hits = (sample.match(re) ?? []).length;
-    if (hits / letters > 0.15) return lang;
+    const ratio = hits / letters;
+    if (ratio > 0.15) return { lang, confidence: Math.min(1, ratio) };
   }
 
   const words = sample.toLowerCase().match(/[a-zà-ÿ']+/g) ?? [];
@@ -45,10 +51,14 @@ export function detectLanguage(text: string): string {
       const score = words.filter((w) => hints.has(w)).length / words.length;
       if (score > best.score) best = { lang, score };
     }
-    if (best.score > 0.12) return best.lang;
+    if (best.score > 0.12) return { lang: best.lang, confidence: Math.min(1, best.score * 3) };
   }
 
-  return "en";
+  return { lang: "en", confidence: words.length >= 20 ? 0.5 : 0.3 };
+}
+
+export function detectLanguage(text: string): string {
+  return detectLanguageWithConfidence(text).lang;
 }
 
 export function normalizeLang(code: string): string {

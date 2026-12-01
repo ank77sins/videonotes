@@ -3,7 +3,7 @@ import { canonicalUrl, parseVideoId } from "@/lib/youtube/url";
 import { getTranscript } from "./transcript";
 import { getMetadata } from "./metadata";
 import { getSponsorSegments } from "./sponsorblock";
-import { detectLanguage } from "./language-detect";
+import { detectLanguageWithConfidence } from "./language-detect";
 import { detectContentFlags } from "./content-flags";
 import { assertSupported, assertWithinLength } from "./reject";
 
@@ -12,6 +12,8 @@ export interface FetchOptions {
   onWarn?: (message: string) => void;
   maxVideoMinutes?: number;
   allowLong?: boolean;
+  sourceLangOverride?: string;
+  sourceLangFallback?: string;
 }
 
 export async function fetchVideo(input: string, options: FetchOptions = {}): Promise<FetchedVideo> {
@@ -46,7 +48,11 @@ export async function fetchVideo(input: string, options: FetchOptions = {}): Pro
     text: fullText,
   });
 
-  const sourceLang = detectLanguage(fullText);
+  const guess = detectLanguageWithConfidence(fullText);
+  const fallback = options.sourceLangFallback || "en";
+  const sourceLang =
+    options.sourceLangOverride?.trim() ||
+    (guess.lang === "und" || guess.confidence < 0.6 ? fallback : guess.lang);
   const contentFlags = detectContentFlags(fullText, sourceLang);
 
   return {

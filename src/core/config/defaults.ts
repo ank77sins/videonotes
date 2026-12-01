@@ -10,9 +10,12 @@ export interface Config {
   defaultDepth: Depth;
   defaultTargetLang: string;
   apiKey: string | null;
-  apiProvider: "inferbase" | "custom" | "groq" | "openrouter" | "nvidia" | "gemini" | "none";
+  apiProvider: "inferbase" | "custom" | "groq" | "openrouter" | "nvidia" | "gemini" | "freellmapi" | "none";
   apiBaseUrl: string | null;
   apiModel: string | null;
+  providerFallback: string[];
+  sourceLangFallback: string;
+  enrichmentPasses: number | null;
   cacheDir: string;
   modelsDir: string;
   pauseOnBattery: boolean;
@@ -35,6 +38,9 @@ export const DEFAULT_CONFIG: Config = {
   apiProvider: "inferbase",
   apiBaseUrl: "https://api.inferbase.ai/v1",
   apiModel: null,
+  providerFallback: ["freellmapi", "inferbase", "local-only"],
+  sourceLangFallback: "en",
+  enrichmentPasses: null,
   cacheDir: cacheDir(),
   modelsDir: modelsDir(),
   pauseOnBattery: false,

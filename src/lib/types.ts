@@ -3,6 +3,7 @@ export type LlmProvider =
   | "groq"
   | "openrouter"
   | "nvidia"
+  | "freellmapi"
   | "custom"
   | "ollama"
   | "none";

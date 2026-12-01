@@ -7,9 +7,11 @@ const DEPTH_SETTINGS: Record<
   Depth,
   { keyPoints: number; minMentions: number; maxSubtopics: number; sentenceKeep: number }
 > = {
+  cheatsheet: { keyPoints: 2, minMentions: 3, maxSubtopics: 4, sentenceKeep: 0.1 },
   brief: { keyPoints: 3, minMentions: 2, maxSubtopics: 6, sentenceKeep: 0.25 },
   standard: { keyPoints: 4, minMentions: 1, maxSubtopics: 12, sentenceKeep: 0.45 },
   deep: { keyPoints: 6, minMentions: 1, maxSubtopics: 20, sentenceKeep: 0.7 },
+  exhaustive: { keyPoints: 8, minMentions: 1, maxSubtopics: 30, sentenceKeep: 0.9 },
 };
 
 function applyBudget(chapters: DraftChapter[], budget: number): DraftChapter[] {

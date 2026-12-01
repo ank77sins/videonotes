@@ -1,6 +1,7 @@
 import type { DraftChapter } from "../segment/cluster";
 import type { Config } from "../config/defaults";
 import { sleep } from "../config/cpu-guard";
+import { detectLanguageWithConfidence, normalizeLang } from "../fetch/language-detect";
 import type { LocalModel } from "./model-loader";
 
 export interface RefineContext {
@@ -15,6 +16,7 @@ export interface RefineResult {
   chapters: DraftChapter[];
   refined: boolean;
   translated: boolean;
+  translationFailed: boolean;
   notes: string[];
 }
 
@@ -161,6 +163,7 @@ async function translateChapters(
   chapters: DraftChapter[],
   ctx: RefineContext,
   targetLang: string,
+  strict = false,
 ): Promise<number> {
   let appliedTotal = 0;
   const total = Math.min(chapters.length, MAX_CHAPTERS);
@@ -169,8 +172,11 @@ async function translateChapters(
     const refs = collectLines([chapters[index]]).map((ref) => ({ ...ref, chapterIdx: 0 }));
     if (!refs.length) continue;
 
+    const header = strict
+      ? `You are translating the following from ${ctx.sourceLang ?? "the source language"} to ${targetLang}. Every sentence in your output must be in ${targetLang}. Preserve proper nouns. Translate each numbered line into ${targetLang}.`
+      : `Translate each numbered line into ${targetLang}.`;
     const prompt = [
-      `Translate each numbered line into ${targetLang}.`,
+      header,
       "Keep the exact prefix format §N| on every line.",
       "Output one line per input line, in the same order. Do not add notes.",
       "",
@@ -214,15 +220,39 @@ export async function refineOutline(outline: DraftChapter[], ctx: RefineContext)
   const notes: string[] = [];
   let refined = false;
   let translated = false;
+  let translationFailed = false;
 
   const targetLang = ctx.targetLang?.trim();
-  if (targetLang && ctx.sourceLang && targetLang.toLowerCase() !== ctx.sourceLang.toLowerCase()) {
+  const needsTranslation =
+    Boolean(targetLang) && Boolean(ctx.sourceLang) && normalizeLang(targetLang!) !== normalizeLang(ctx.sourceLang!);
+
+  const sampleText = (): string =>
+    chapters
+      .flatMap((chapter) => [chapter.chapter, ...chapter.subtopics.flatMap((s) => [s.title, ...s.keyPoints])])
+      .join(" ");
+
+  if (needsTranslation && targetLang) {
     const applied = await translateChapters(chapters, ctx, targetLang);
     if (applied > 0) {
       translated = true;
       notes.push(`Translated ${applied} lines to ${targetLang}.`);
     } else {
       notes.push("Translation pass produced nothing usable; kept source text.");
+    }
+
+    const guess = detectLanguageWithConfidence(sampleText());
+    if (normalizeLang(guess.lang) !== normalizeLang(targetLang) && guess.confidence >= 0.3) {
+      notes.push(`Translation check found "${guess.lang}"; retrying with a stricter prompt.`);
+      const retryApplied = await translateChapters(chapters, ctx, targetLang, true);
+      if (retryApplied > 0) {
+        translated = true;
+        notes.push(`Stricter retry rewrote ${retryApplied} lines.`);
+      }
+      const second = detectLanguageWithConfidence(sampleText());
+      if (normalizeLang(second.lang) !== normalizeLang(targetLang) && second.confidence >= 0.3) {
+        translationFailed = true;
+        notes.push(`Translation still looks like "${second.lang}"; the API prompt will translate.`);
+      }
     }
   }
 
@@ -234,5 +264,5 @@ export async function refineOutline(outline: DraftChapter[], ctx: RefineContext)
     }
   }
 
-  return { chapters, refined, translated, notes };
+  return { chapters, refined, translated, translationFailed, notes };
 }

@@ -40,6 +40,10 @@ export interface ChunkState {
   prosePath?: string;
   apiTokens?: number;
   costUsd?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  apiCallMade?: boolean;
+  apiCalls?: number;
   error?: string;
 }
 
@@ -56,6 +60,8 @@ export interface JobState {
   stages: Record<StageName, StageState>;
   artifacts: JobArtifacts;
   chunks?: ChunkState[];
+  languageMismatch?: boolean;
+  translationFailed?: boolean;
   error?: string;
 }
 

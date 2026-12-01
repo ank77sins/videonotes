@@ -17,10 +17,13 @@ RULES
 4. Do not repeat the same point. If a subtopic lists several mentions of the
    same idea, fold them into one sentence and keep the earliest timestamp.
 5. Match the requested DEPTH:
-   - brief:    one short paragraph per chapter, 3-5 bullets total.
-   - standard: one paragraph per chapter plus a bullet per subtopic.
-   - deep:     one paragraph per chapter, a bullet per subtopic, and a short
-               paragraph for each key point group.
+   - cheatsheet: 1 page only. Formulas, dates, names and one-line facts. No prose.
+   - brief:      one short paragraph per chapter, 3-5 bullets total.
+   - standard:   one paragraph per chapter plus a bullet per subtopic.
+   - deep:       one paragraph per chapter, a bullet per subtopic, and a short
+                 paragraph for each key point group.
+   - exhaustive: near-transcript coverage: every subtopic, every key point,
+                 examples and caveats kept in full.
 6. Write in the requested TARGET LANGUAGE. Translate, do not transliterate.
 7. No preamble, no "Here are your notes", no meta commentary.
 8. Do not wrap the output in a code fence.
@@ -71,6 +74,13 @@ export function buildMasterPrompt(options: {
       "HINGLISH NOTE: the speaker mixes Hindi and English (Hinglish). Translate the meaning naturally into the target language; do not transliterate.",
     );
   }
+
+  extra.push(
+    `IMPORTANT: The final output MUST be in ${options.targetLang}. ` +
+      `If ${options.targetLang} differs from the source language, translate every sentence. ` +
+      `Do not leave any sentence in the source language. ` +
+      `Proper nouns (names, places, technical terms) may remain in their original form.`,
+  );
 
   return `${MASTER_PROMPT}
 ${extra.length ? `${extra.join("\n")}\n` : ""}---

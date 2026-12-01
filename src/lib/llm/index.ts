@@ -10,6 +10,7 @@ const DEFAULT_MODELS: Record<LlmProvider, string> = {
   groq: "llama-3.3-70b-versatile",
   openrouter: "google/gemini-2.0-flash-exp:free",
   nvidia: "meta/llama-3.3-70b-instruct",
+  freellmapi: "default",
   custom: "",
   ollama: "llama3.2:3b",
   none: "",
@@ -19,9 +20,10 @@ const OPENAI_COMPATIBLE_BASE: Partial<Record<LlmProvider, string>> = {
   groq: "https://api.groq.com/openai/v1",
   openrouter: "https://openrouter.ai/api/v1",
   nvidia: "https://integrate.api.nvidia.com/v1",
+  freellmapi: process.env.FREELLMAPI_BASE_URL || "https://api.freellmapi.com/v1",
 };
 
-const OPENAI_COMPATIBLE: LlmProvider[] = ["groq", "openrouter", "nvidia", "custom"];
+const OPENAI_COMPATIBLE: LlmProvider[] = ["groq", "openrouter", "nvidia", "freellmapi", "custom"];
 
 export function isOpenAiCompatible(provider: LlmProvider): boolean {
   return OPENAI_COMPATIBLE.includes(provider);
