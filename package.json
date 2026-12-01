@@ -9,6 +9,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "postinstall": "node scripts/postinstall.mjs",
     "setup": "bash setup.sh",
     "typecheck": "NODE_OPTIONS=--max-old-space-size=1024 tsc --noEmit",
     "test": "bun test",

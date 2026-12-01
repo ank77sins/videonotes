@@ -173,6 +173,11 @@ Open **http://localhost:3000** and paste a YouTube link. Everything runs on your
 `package-lock.json` is committed, so `npm install` resolves the exact same dependency
 tree every time. Using [bun](https://bun.sh)? `bun install` works too — it uses `bun.lock`.
 
+When the install finishes it prints a short health check. A missing **optional**
+native module (slides, local AI) only disables that feature — the app still runs.
+A missing **required** module (the job database, PDF output) is called out with the
+exact fix.
+
 **Something looks broken after a pull?** Clear the stale install and cache:
 
 ```bash
