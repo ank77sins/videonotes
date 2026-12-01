@@ -22,7 +22,7 @@ import type { FetchedVideo } from "../src/core/types";
 import { ProgressTracker } from "../src/core/job/progress";
 
 const HOURS = 36;
-const WORDS_PER_MINUTE = 140;
+const WORDS_PER_MINUTE = 100;
 
 const calls: { tokens: number; model: string }[] = [];
 
@@ -32,9 +32,9 @@ const server = createServer((req, res) => {
     body += chunk;
   });
   req.on("end", () => {
-    const parsed = JSON.parse(body || "{}") as { messages?: { content: string }[] };
-    const user = parsed.messages?.find((m) => m.content)?.content ?? "";
-    calls.push({ tokens: countTokens(user), model: parsed.model ?? "" });
+    const parsed = JSON.parse(body || "{}") as { messages?: { content: string }[]; model?: string };
+    const sent = (parsed.messages ?? []).map((m) => m.content).join("\n");
+    calls.push({ tokens: countTokens(sent), model: parsed.model ?? "" });
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(
       JSON.stringify({
@@ -110,7 +110,10 @@ const result = await runChunkedPipeline({
   depth: "standard",
   targetLang: "en",
   tracker: new ProgressTracker({}),
-  log: (message) => logs.push(message),
+  log: (message) => {
+    logs.push(message);
+    console.log(`[verify] ${message}`);
+  },
   notes: [],
   skipApi: false,
   video,
@@ -153,9 +156,14 @@ check(
   `${chunks.filter((chunk) => chunk.apiCallMade).length}/${chunks.length}`,
 );
 check(
-  "per-chunk masterpack under 4000 tokens",
-  chunks.every((chunk) => (chunk.inputTokens ?? 0) < 4000),
+  "per-chunk masterpack stays under the 14000 hard cap",
+  chunks.every((chunk) => (chunk.inputTokens ?? 0) <= MAX_INPUT_TOKENS_PER_CALL),
   `max ${Math.max(...chunks.map((chunk) => chunk.inputTokens ?? 0))} tokens`,
+);
+check(
+  "the token budget warning is logged when a chunk exceeds the depth budget",
+  logs.some((line) => /above the .* budget of/.test(line)),
+  "budget warning present",
 );
 check(
   "job state exposes the token breakdown",

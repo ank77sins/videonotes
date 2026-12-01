@@ -697,6 +697,8 @@ export async function buildNotes(
   }
 
   try {
+    let languageMismatch = false;
+    let mismatchLang = "";
     if (chunkedLocal) {
       const parts = chunkedLocal.parts;
       resetApiCallCount(parts.length);
@@ -711,6 +713,10 @@ export async function buildNotes(
           targetLang,
           chunkIndex: i,
         });
+        if (result.languageMismatch) {
+          languageMismatch = true;
+          mismatchLang = result.detectedLang;
+        }
         produced.push({ window: parts[i].window, masterpack: parts[i].masterpack, prose: result.prose });
       }
       onProgress?.("Laying out the document", 98);
@@ -719,6 +725,9 @@ export async function buildNotes(
       const notes = masterpackToNotes(combined, prose);
       const section = slidesSection(slides);
       if (section) notes.sections.push(section);
+      if (languageMismatch) {
+        notes.languageWarning = `The model answered in "${mismatchLang}" instead of "${targetLang}" — some sentences may not be translated.`;
+      }
       return { notes, usedAi: true };
     }
 
@@ -734,6 +743,9 @@ export async function buildNotes(
     const notes = masterpackToNotes(baseMasterpack, result.prose);
     const section = slidesSection(slides);
     if (section) notes.sections.push(section);
+    if (result.languageMismatch) {
+      notes.languageWarning = `The model answered in "${result.detectedLang}" instead of "${targetLang}" — some sentences may not be translated.`;
+    }
     return { notes, usedAi: true };
   } catch (error) {
     const reason = error instanceof Error ? error.message : "The AI model failed.";

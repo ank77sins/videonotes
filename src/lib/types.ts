@@ -96,6 +96,7 @@ export interface NotesDocument {
   questions?: { q: string; a: string }[];
   excluded?: string[];
   warning?: string;
+  languageWarning?: string;
 }
 
 export type JobStatus = "queued" | "running" | "done" | "error" | "cancelled";

@@ -6,6 +6,8 @@ declare module "bun:test" {
     toBe(expected: unknown): void;
     toEqual(expected: unknown): void;
     toThrow(expected?: unknown): void;
+    toBeNull(): void;
+    toBeUndefined(): void;
     toHaveLength(length: number): void;
     toContain(item: unknown): void;
     toBeGreaterThan(value: number): void;
@@ -15,6 +17,8 @@ declare module "bun:test" {
     not: {
       toThrow(expected?: unknown): void;
       toBe(expected: unknown): void;
+      toContain(item: unknown): void;
+      toBeNull(): void;
     };
   };
 }

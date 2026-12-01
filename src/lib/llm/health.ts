@@ -59,7 +59,10 @@ export async function probeModels(cfg: LlmConfig): Promise<ProbeResult> {
 
   const listed = await listProviderModels(cfg);
   const candidates: string[] = [];
-  for (const model of [primary, ...PREFERRED, ...listed]) {
+  // The primary model first, then other models this same provider/key serves
+  // (so the auto-switch stays inside the same provider), then well-known
+  // models as a last resort.
+  for (const model of [primary, ...listed, ...PREFERRED]) {
     if (!model.trim() || candidates.includes(model)) continue;
     candidates.push(model);
     if (candidates.length >= MAX_CANDIDATES) break;

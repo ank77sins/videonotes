@@ -226,6 +226,15 @@ function cover(doc: PDFKit.PDFDocument, fonts: RegisteredFonts, input: RenderInp
         lineGap: 2,
       },
     );
+  } else if (input.notes.languageWarning) {
+    writeText(doc, fonts, `Note: ${input.notes.languageWarning.slice(0, 160)}`, {
+      x: PAGE.margin,
+      y: h - 62,
+      width: CONTENT_WIDTH,
+      size: 8,
+      color: COLORS.faint,
+      lineGap: 2,
+    });
   }
 }
 

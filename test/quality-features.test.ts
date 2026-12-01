@@ -25,6 +25,29 @@ describe("meta-commentary filter", () => {
     expect(text).not.toContain("You can see that");
   });
 
+  test("handles curly apostrophes", () => {
+    const { text } = stripMetaCommentary("Next we\u2019ll look at the second derivative in detail.");
+    expect(text).not.toContain("look at");
+    expect(text).toContain("second derivative");
+  });
+
+  test("removes the whole meta clause of a teacher aside", () => {
+    const { text } = stripMetaCommentary(
+      "As I mentioned earlier, the teacher was saying this part as an example.",
+    );
+    expect(text.trim()).toBe("");
+  });
+
+  test("keeps factual sentences that start with a connective", () => {
+    const factual = "So the integral equals the antiderivative value.";
+    expect(stripMetaCommentary(factual).text).toBe(factual);
+  });
+
+  test("restores the capital letter after removing a lead-in", () => {
+    const { text } = stripMetaCommentary("Remember that the derivative is a rate of change.");
+    expect(text).toBe("The derivative is a rate of change.");
+  });
+
   test("keeps the factual content that follows", () => {
     const { text } = stripMetaCommentary(FIXTURE.join(" "));
     expect(text).toContain("The integral of the area under the curve");

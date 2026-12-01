@@ -21,8 +21,10 @@ Your videos, transcripts, and PDFs never leave your machine.
   battle). The stoplist in `src/core/segment/stoplist.ts` blocks fuzzy-merging the
   most common cases; use `--debug-entities` to inspect every merge decision.
 - **English is the only first-class source language.** Other languages rely on
-  caption quality and the formatter's translation.
-- **One cloud call only.** There is no multi-pass editing or fact-checking step.
+  caption quality and the formatter's translation. Use `--source-lang` to force
+  the detected source language.
+- **One cloud call per chunk.** There is no multi-pass editing or fact-checking
+  step — but a chunk that would exceed the token budget is split in half first.
 - **No slide or visual extraction.** v1 works from the transcript alone.
 - **Local refinement needs ~1 GB of RAM and disk.** It is skipped automatically
   when memory is low, or with `--no-refine`.
@@ -49,12 +51,15 @@ videonotes https://www.youtube.com/watch?v=aircAruvnKk
 
 | Flag | What it does |
 | --- | --- |
-| `--depth brief\|standard\|deep` | How detailed the notes are (default `standard`) |
+| `--depth cheatsheet\|brief\|standard\|deep\|exhaustive` | How detailed the notes are (default `standard`) |
 | `--lang <code>` | Target language, e.g. `en`, `hi`, `es` |
+| `--source-lang <code>` | Force the detected source language (e.g. `hi`, `en`) |
+| `--provider <name>` | `inferbase` \| `custom` \| `groq` \| `openrouter` \| `nvidia` \| `gemini` \| `freellmapi` |
+| `--enrichment-pass <n>` | Local LLM cleanup passes per chunk (from the depth tier, max 3) |
 | `--out <dir>` | Where to write `masterpack.json`, `masterpack.txt`, `notes.md`, `notes.pdf` |
 | `--dry-run` | Stop after the masterpack; no API call, no PDF |
-| `--force` | Send the masterpack even if it exceeds the token hard limit |
-| `--no-refine` | Skip the optional local LLM title/translation pass |
+| `--force` | Never bypasses the 14,000-token hard cap; it only lowers the *soft* preflight warning |
+| `--no-refine` | Skip the optional local LLM title/translation/enrichment passes |
 | `--resume` | Continue an interrupted job |
 | `--json` | Machine-readable result |
 | `--cookies <file>` | `cookies.txt` for age-restricted videos |
@@ -63,6 +68,49 @@ videonotes https://www.youtube.com/watch?v=aircAruvnKk
 | `--chunk-minutes <n>` | Split videos longer than `maxVideoMinutes` into `n`-minute chunks (default 90; `0` disables) |
 | `--max-chunks <n>` | Refuse videos that would need more than `n` chunks (default 60) |
 | `--debug-entities` | Write `debug/entities-<id>.json` and `debug/merges.txt` |
+
+### Depth tiers
+
+| Tier | Keeps | Target length | API budget / chunk | Local passes |
+| --- | --- | --- | --- | --- |
+| `cheatsheet` | 10% | ~1 page | 1,000 tokens | 2 |
+| `brief` | 25% | 1–2 pages | 1,500 tokens | 1 |
+| `standard` | 45% | 3–6 pages | 4,000 tokens | 2 |
+| `deep` | 70% | 8–15 pages | 8,000 tokens | 3 |
+| `exhaustive` | 90% | 20+ pages | 12,000 tokens | 3 |
+
+The CLI prints the table (with the estimated cost for the video's length) before
+it starts, and the app shows the same numbers next to the depth picker.
+
+### Providers and environment variables
+
+| Provider | Environment variables |
+| --- | --- |
+| `inferbase` (default) | `INFERBASE_API_KEY`, `INFERBASE_BASE_URL`, `INFERBASE_MODEL` |
+| `groq` | `GROQ_API_KEY` |
+| `openrouter` | `OPENROUTER_API_KEY` |
+| `nvidia` | `NVIDIA_API_KEY` |
+| `gemini` | `GEMINI_API_KEY` |
+| `freellmapi` | `FREELLMAPI_API_KEY`, `FREELLMAPI_BASE_URL`, `FREELLMAPI_MODEL` |
+| `custom` | `CUSTOM_API_KEY`, `CUSTOM_BASE_URL`, `CUSTOM_MODEL` |
+
+If the primary provider fails, VideoNotes automatically falls back to the next
+provider in the chain (`freellmapi` → `inferbase` → local-only) when a key for it
+is present.
+
+### Model auto-switch
+
+If the model you picked does not answer, VideoNotes does not silently fall back
+to offline notes:
+
+1. Pressing **Load video** probes the selected model in the background.
+2. If it does not answer, the probe asks the same provider for its model list
+   and switches to a model that replies — the app shows a toast and saves the
+   working model plus the working ones as fallbacks.
+3. The same probe runs again when a job starts, so a model that died in between
+   is replaced before any notes are written.
+4. If no model answers at all, the job says so explicitly instead of quietly
+   producing device-only notes.
 
 ### Commands
 
@@ -82,19 +130,36 @@ FETCH -> SCRUB -> EMBED -> SEGMENT -> REFINE -> EMIT -> API -> PDF
 
 1. **FETCH** — transcript, metadata, chapters and SponsorBlock ranges in parallel.
    Music videos and caption-less videos are rejected.
-2. **SCRUB** (~100 ms) — drop sponsors, filler words, duplicate and promo lines.
+2. **SCRUB** (~100 ms) — drop sponsors, filler words, duplicate and promo lines,
+   and teacher meta-commentary ("as I mentioned", "let me show you", "so here we
+   have", "next we'll look at", "you can see that") without touching the facts.
 3. **EMBED** — `Xenova/all-MiniLM-L6-v2` vectors, batched, cached on disk.
 4. **SEGMENT** — chapter detection (YouTube chapters, else cosine text-tiling) and
    entity clustering. Every mention of the same entity is merged under one subtopic
    with all its timestamps — so "the viceroy at 0:45 and again at 51:40" appears once.
-5. **REFINE** (optional) — local `Qwen2-1.5B-Instruct` Q4_K_M rewrites generic titles
-   and translates. Skipped automatically on low memory or with `--no-refine`.
+5. **REFINE** (optional) — local `Qwen2-1.5B-Instruct` Q4_K_M rewrites generic titles,
+   translates, and then runs up to three enrichment passes (cleanup → coherence →
+   tightening) on the masterpack. Skipped automatically on low memory or with
+   `--no-refine`.
 6. **EMIT** — writes `masterpack.json` and a token-efficient `masterpack.txt`.
 7. **API** — **one** call to your provider, on the masterpack only. A token-budget
-   table is printed first; preflight warns above 8,000 tokens and refuses above
-   16,000 unless `--force`. The estimated cost is logged and accumulated in
-   `~/.videonotes/costs.json` (see `videonotes costs`).
+   table is printed first; preflight warns above the depth budget and **refuses
+   above 14,000 tokens, always** (`--force` cannot bypass it). The estimated cost
+   is logged and accumulated in `~/.videonotes/costs.json` (see `videonotes costs`).
 8. **PDF** — rendered locally with pdfkit; every timestamp is a clickable deep link.
+
+### Translations
+
+The target language is enforced at three levels:
+
+- the API prompt always states the target language explicitly,
+- the local refiner re-checks the language of what it produced and retries once
+  with a strict "translate every sentence" prompt,
+- the API response is language-detected afterwards; a mismatch is reported in the
+  job state, on the console, and as a note on the PDF cover.
+
+Use `--source-lang hi` (or set `sourceLangFallback`) when the automatic
+detection guesses wrong.
 
 ### Long videos (30+ hours)
 
@@ -105,6 +170,8 @@ into ~`chunkMinutes` windows (default 90):
 - Each chunk runs the full local pipeline (scrub → embed → segment → optional
   refine) and makes **exactly one small API call** — so no single call ever
   approaches the token limit.
+- If a chunk still comes out over the budget, it is **split in half** and each
+  half gets its own call, so no request ever exceeds 14,000 tokens.
 - Chunks are processed **sequentially** (never in parallel) to protect the CPU,
   with a short pause between calls.
 - Before any call, it prints the chunk count and a **rough upper-bound cost** for
@@ -116,6 +183,8 @@ into ~`chunkMinutes` windows (default 90):
   picks up where it stopped.
 - The chunk count is capped by `maxChunks` (default 60 → up to ~90 hours at
   90-minute chunks). Raise `--chunk-minutes` or `--max-chunks` for longer inputs.
+- Every chunk records its own input/output token count and whether it made an
+  API call, and the run prints a per-chunk token breakdown.
 
 ```bash
 # 36-hour course, 60-minute chunks, allow up to 50 chunks
@@ -242,6 +311,7 @@ For AI-written notes, open **Settings** and pick a provider.
 | **Groq** | [console.groq.com](https://console.groq.com) | Fastest hosted inference available |
 | **Google Gemini** | [aistudio.google.com](https://aistudio.google.com) | Free, long context |
 | **OpenRouter** | [openrouter.ai](https://openrouter.ai) | Many models, some free |
+| **FreeLLMAPI** | [freellmapi.com](https://freellmapi.com) | Free OpenAI-compatible endpoint, no key required for the free tier |
 | **Custom / free LLM API** | your provider | Any [OI]-compatible endpoint: base URL + key + model |
 
 For **Inferbase**, choose *Custom / free LLM API* and fill in:

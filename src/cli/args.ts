@@ -259,7 +259,7 @@ OPTIONS
   --debug-entities  write debug/entities-<id>.json and debug/merges.txt
   --estimate-tokens print the chunk count, token totals and cost for a URL, then exit
   --dry-run         stop after the masterpack; skip the API and the PDF
-  --force           send the masterpack even if it is over the token limit
+  --force           lower the soft preflight warning; the 14000-token hard cap always applies
   --no-refine       skip the local LLM refinement step
   --resume          continue an interrupted job
   --json            print the result as JSON
@@ -275,9 +275,15 @@ LONG VIDEOS (30+ hours)
   Videos longer than maxVideoMinutes (default 180) are split into ~chunkMinutes
   windows (default 90). Each chunk runs the full local pipeline and makes exactly
   one small API call, then the parts are merged into a single notes.md and PDF.
-  No single call ever exceeds the token budget, so 30+ hour courses work. The
-  number of chunks is capped by maxChunks (default 60). Pass --allow-long to force
-  a single call instead (only for videos that still fit the token budget).
+  A chunk that would still exceed the 14000-token hard cap is split in half, so
+  no request ever goes over the limit. The number of chunks is capped by
+  maxChunks (default 60). Pass --allow-long to force a single call instead (only
+  for videos that still fit the token budget).
+
+DEPTH TIERS
+  cheatsheet | brief | standard | deep | exhaustive
+  The CLI prints the tier table (keep ratio, pages, API budget, local passes,
+  estimated time and cost) before it starts.
 
 FIRST RUN
   The local model (~1 GB) and the embedding model (~85 MB) download once to
