@@ -6,6 +6,7 @@ import { embedBlocks } from "./embed/embedder";
 import { readCache, writeCache } from "./embed/cache";
 import { buildOutline } from "./segment/outline-builder";
 import { buildMasterpack, masterpackToText } from "./emit/masterpack";
+import { fitMasterpackToBudget, MASTERPACK_TOKEN_BUDGET } from "./chunk-fit";
 import { resolveThreads } from "./config/cpu-guard";
 import { splitByTime, chaptersForWindow, type TimeWindow } from "./chunk-split";
 import { formatTimestamp } from "../lib/youtube/url";
@@ -174,6 +175,9 @@ export async function runLocalChunk(
     targetLang,
     passingMentions: outline.passingMentions,
   });
+  // A local-only chunk is written to disk and can be sent later, so it must
+  // respect the same hard cap.
+  const fitted = fitMasterpackToBudget(masterpack, MASTERPACK_TOKEN_BUDGET);
 
-  return { masterpack, text: masterpackToText(masterpack), notes };
+  return { masterpack: fitted.masterpack, text: fitted.text, notes };
 }

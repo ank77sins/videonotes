@@ -4,6 +4,7 @@ import { complete, isConfigured } from "../../lib/llm";
 import type { Masterpack } from "../types";
 import { masterpackToText } from "../emit/masterpack";
 import { preflightTokens, type PreflightResult } from "./token-preflight";
+import { countTokens } from "../tokens";
 import { estimateCost, recordCost } from "./cost";
 import { buildMasterPrompt } from "../prompts/master-prompt";
 import { getDepthTier } from "../config/depth-tiers";
@@ -166,10 +167,22 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
   const { config, masterpack, depth, targetLang } = options;
   const text = options.text ?? masterpackToText(masterpack);
 
+  const system = buildMasterPrompt({
+    depth,
+    targetLang,
+    title: masterpack.title,
+    sourceCaptionType: masterpack.sourceCaptionType,
+    contentFlags: masterpack.contentFlags,
+  });
+
+  // The hard cap covers the whole request: system prompt + masterpack.
+  // --force never bypasses it.
+  const systemTokens = countTokens(system);
   const preflight = preflightTokens(text, { force: options.force });
-  if (preflight.tokens > MAX_INPUT_TOKENS_PER_CALL) {
+  const requestTokens = preflight.tokens + systemTokens;
+  if (requestTokens > MAX_INPUT_TOKENS_PER_CALL) {
     throw new TokenBudgetError(
-      `[API] Chunk exceeds token budget: ${preflight.tokens} tokens > ${MAX_INPUT_TOKENS_PER_CALL} limit. ` +
+      `[API] Chunk exceeds token budget: ${requestTokens} tokens (${systemTokens} prompt + ${preflight.tokens} masterpack) > ${MAX_INPUT_TOKENS_PER_CALL} limit. ` +
         `This means chunking failed. Video duration / chunk count produced an oversized masterpack. ` +
         `Reduce --chunk-minutes or increase compression level.`,
       preflight,
@@ -177,10 +190,10 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
   }
 
   const tier = getDepthTier(depth as Masterpack["depth"]);
-  const overBudget = preflight.tokens > tier.apiTokenBudget;
+  const overBudget = requestTokens > tier.apiTokenBudget;
   if (overBudget) {
     options.onLog?.(
-      `[API] Masterpack is ~${preflight.tokens} tokens, above the ${depth} budget of ${tier.apiTokenBudget}; still under the hard ${MAX_INPUT_TOKENS_PER_CALL} cap.`,
+      `[API] Request is ~${requestTokens} tokens, above the ${depth} budget of ${tier.apiTokenBudget}; still under the hard ${MAX_INPUT_TOKENS_PER_CALL} cap.`,
     );
   }
 
@@ -194,14 +207,6 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
     options.onLog?.(`[API] Provider fallback skipped (no key): ${skipped.join(", ")}`);
   }
 
-  const system = buildMasterPrompt({
-    depth,
-    targetLang,
-    title: masterpack.title,
-    sourceCaptionType: masterpack.sourceCaptionType,
-    contentFlags: masterpack.contentFlags,
-  });
-
   const messages = [
     { role: "system" as const, content: system },
     { role: "user" as const, content: text },
@@ -212,7 +217,7 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
   const chunkIndex = options.chunkIndex ?? 0;
   const apiCalls = registerApiCall(`${masterpack.videoId}:${depth}:chunk:${chunkIndex}`);
   const outputTokens = maxTokens;
-  const costUsd = estimateCost(preflight.tokens, outputTokens);
+  const costUsd = estimateCost(requestTokens, outputTokens);
   const targetBase = normalizeLang(targetLang);
 
   let attempts = 0;
@@ -240,7 +245,7 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
 
         const result: FormatResult = {
           prose,
-          tokens: preflight.tokens,
+          tokens: requestTokens,
           model: llm.model ?? "default",
           provider: llm.provider,
           preflight,
@@ -256,7 +261,7 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
           at: new Date().toISOString(),
           videoId: masterpack.videoId,
           depth,
-          inputTokens: preflight.tokens,
+          inputTokens: requestTokens,
           outputTokens,
           costUsd,
           provider: llm.provider,

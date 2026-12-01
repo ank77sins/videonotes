@@ -5,6 +5,7 @@ import { embedBlocks } from "./embed/embedder";
 import { readCache, writeCache } from "./embed/cache";
 import { buildOutline } from "./segment/outline-builder";
 import { buildMasterpack, masterpackToText } from "./emit/masterpack";
+import { fitMasterpackToBudget, MASTERPACK_TOKEN_BUDGET } from "./chunk-fit";
 import { resolveThreads } from "./config/cpu-guard";
 import { planChunks, runLocalChunk, combineMasterpacks, type ProducedPart } from "./long-video";
 
@@ -65,10 +66,12 @@ export async function runLocalStages(input: LocalStagesInput): Promise<LocalStag
     targetLang,
     passingMentions: outline.passingMentions,
   });
+  // The masterpack is sent to the API as-is, so it must respect the hard cap.
+  const fitted = fitMasterpackToBudget(masterpack, MASTERPACK_TOKEN_BUDGET);
 
   return {
-    masterpack,
-    text: masterpackToText(masterpack),
+    masterpack: fitted.masterpack,
+    text: fitted.text,
     notes,
     embeddedCount: embedded.filter((block) => block.vector.length > 0).length,
   };

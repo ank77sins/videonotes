@@ -7,6 +7,7 @@ import { buildOutline } from "./segment/outline-builder";
 import { buildMasterpack, masterpackToText } from "./emit/masterpack";
 import { resolveThreads } from "./config/cpu-guard";
 import { splitWindowInHalf, chaptersForWindow, type TimeWindow } from "./chunk-split";
+import { fitMasterpackToBudget } from "./chunk-fit";
 import { countTokens } from "./tokens";
 import type { DraftChapter } from "./segment/cluster";
 
@@ -94,7 +95,6 @@ function assemble(prepared: Prepared, chapters: DraftChapter[], input: AdaptiveI
   const text = masterpackToText(masterpack);
   return { masterpack, text, tokens: countTokens(text) };
 }
-
 /**
  * Builds the leaves for one time window.
  *
@@ -145,5 +145,26 @@ export async function buildAdaptiveLeaves(
     }
   }
   const final = assemble(prepared, chapters, input);
-  return [{ window, masterpack: final.masterpack, text: final.text, tokens: final.tokens, notes }];
+
+  // Structural guarantee: a leaf may never exceed the API cap. When the
+  // content is still too big (very dense transcripts, or a window that could
+  // not be split any further), the least important parts are dropped instead of
+  // sending an oversized request.
+  const fitted = fitMasterpackToBudget(final.masterpack, maxTokens);
+  if (fitted.trimmed) {
+    notes.push(
+      `Chunk ${label || "(part)"} exceeded ${maxTokens} tokens and was trimmed to ${fitted.tokens} tokens to stay under the hard API limit.`,
+    );
+    input.onProgress?.(`Trimmed an oversized chunk down to ${fitted.tokens} tokens`, 0);
+  }
+
+  return [
+    {
+      window,
+      masterpack: fitted.masterpack,
+      text: fitted.text,
+      tokens: fitted.tokens,
+      notes,
+    },
+  ];
 }

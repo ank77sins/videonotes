@@ -4,6 +4,7 @@ import type { Config } from "./config/defaults";
 import type { Depth, FetchedVideo } from "./types";
 import { fetchVideo } from "./fetch";
 import { formatMasterpack, resetApiCallCount, MAX_INPUT_TOKENS_PER_CALL } from "./api/inferbase-client";
+import { MASTERPACK_TOKEN_BUDGET } from "./chunk-fit";
 import { checkApiBudget } from "./api/budget-guard";
 import { estimateJob } from "./api/preflight-estimate";
 import { formatUsd, PRICING } from "./api/cost";
@@ -70,7 +71,8 @@ export async function runChunkedPipeline(input: ChunkedPipelineInput): Promise<P
   const chunkMinutes = config.chunkMinutes > 0 ? config.chunkMinutes : 90;
   const plan = planChunks(video, config);
   const windows = plan.map((entry) => entry.window);
-  const splitLimit = Math.round(MAX_INPUT_TOKENS_PER_CALL * 0.9);
+  // Budget for the masterpack alone; the system prompt is reserved separately.
+  const splitLimit = MASTERPACK_TOKEN_BUDGET;
 
   const previousByKey = new Map<string, ChunkState>();
   for (const previous of job.chunks ?? []) {

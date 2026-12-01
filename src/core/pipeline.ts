@@ -12,7 +12,8 @@ import { resolveEntities } from "./segment/fuzzy-match";
 import { getAmbiguityNote } from "./segment/stoplist";
 import type { DraftChapter } from "./segment/cluster";
 import { buildMasterpack, masterpackToText, readMasterpack, writeMasterpack } from "./emit/masterpack";
-import { formatMasterpack, TokenBudgetError, resetApiCallCount } from "./api/inferbase-client";
+import { formatMasterpack, TokenBudgetError, resetApiCallCount, MAX_INPUT_TOKENS_PER_CALL } from "./api/inferbase-client";
+import { fitMasterpackToBudget, MASTERPACK_TOKEN_BUDGET } from "./chunk-fit";
 import { formatTokenBudgetTable, DEFAULT_WARN_TOKENS, DEFAULT_FAIL_TOKENS } from "./api/token-preflight";
 import { formatUsd } from "./api/cost";
 import { renderMasterpackPdf } from "./pdf/renderer";
@@ -409,11 +410,18 @@ export async function runPipeline(config: Config, options: PipelineOptions): Pro
             targetLang,
             passingMentions: ctx.passingMentions,
           });
-          await writeMasterpack(mp, jobDir);
+          // The single-call path still has to respect the hard API cap.
+          const fitted = fitMasterpackToBudget(mp, MASTERPACK_TOKEN_BUDGET);
+          if (fitted.trimmed) {
+            log(
+              `Masterpack was trimmed to ${fitted.tokens.toLocaleString()} tokens to stay under the ${MAX_INPUT_TOKENS_PER_CALL.toLocaleString()}-token hard cap.`,
+            );
+          }
+          await writeMasterpack(fitted.masterpack, jobDir);
           job.artifacts.masterpackJson = masterpackJsonPath;
           job.artifacts.masterpackTxt = masterpackTxtPath;
-          markStage(job, "EMIT", "done", `~${mp.compression.estimatedTokens} tokens`);
-          log(`Masterpack: ${mp.compression.masterpackChars.toLocaleString()} chars (~${mp.compression.estimatedTokens} tokens), ${mp.compression.savings} saved.`);
+          markStage(job, "EMIT", "done", `~${fitted.masterpack.compression.estimatedTokens} tokens`);
+          log(`Masterpack: ${fitted.masterpack.compression.masterpackChars.toLocaleString()} chars (~${fitted.masterpack.compression.estimatedTokens} tokens), ${fitted.masterpack.compression.savings} saved.`);
           tracker.set(1);
           await saveJobState(statePath, job);
           break;

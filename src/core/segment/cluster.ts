@@ -20,11 +20,32 @@ export interface ClusterResult {
   passingMentions: number;
 }
 
+/**
+ * A key point must stay a readable bullet, not a paragraph. Transcripts
+ * without sentence punctuation (raw ASR) otherwise produce one enormous
+ * "sentence", which blows the per-chunk token budget.
+ */
+const MAX_KEY_POINT_WORDS = 45;
+const MAX_KEY_POINT_CHARS = 400;
+
+function hardSplit(sentence: string): string[] {
+  const words = sentence.split(/\s+/).filter(Boolean);
+  if (words.length <= MAX_KEY_POINT_WORDS && sentence.length <= MAX_KEY_POINT_CHARS) {
+    return [sentence];
+  }
+  const chunks: string[] = [];
+  for (let i = 0; i < words.length; i += MAX_KEY_POINT_WORDS) {
+    chunks.push(words.slice(i, i + MAX_KEY_POINT_WORDS).join(" "));
+  }
+  return chunks;
+}
+
 function splitSentences(text: string): string[] {
   return (text.match(/[^.!?]+[.!?]*/g) ?? [text])
     .map((sentence) => sentence.trim())
     .filter((sentence) => sentence.length >= 40)
-    .filter((sentence) => sentence.split(/\s+/).length >= 6);
+    .filter((sentence) => sentence.split(/\s+/).length >= 6)
+    .flatMap((sentence) => hardSplit(sentence));
 }
 
 function titleCase(value: string): string {
