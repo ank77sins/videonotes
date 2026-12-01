@@ -1,26 +1,25 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Config } from "./config/defaults";
-import type { Depth, FetchedVideo, Masterpack, MasterpackChapter } from "./types";
-import { DEPTHS } from "./types";
+import type { Depth, FetchedVideo } from "./types";
 import { fetchVideo } from "./fetch";
-import { scrub } from "./scrub";
-import { embedBlocks } from "./embed/embedder";
-import { readCache, writeCache } from "./embed/cache";
-import { buildOutline } from "./segment/outline-builder";
-import { buildMasterpack, masterpackToText, writeMasterpack } from "./emit/masterpack";
-import { formatMasterpack, resetApiCallCount } from "./api/inferbase-client";
+import { formatMasterpack, resetApiCallCount, MAX_INPUT_TOKENS_PER_CALL } from "./api/inferbase-client";
 import { checkApiBudget } from "./api/budget-guard";
 import { estimateJob } from "./api/preflight-estimate";
-import { estimateCost, formatUsd, PRICING } from "./api/cost";
+import { formatUsd, PRICING } from "./api/cost";
 import { renderMasterpackPdf } from "./pdf/renderer";
-import { canLoadLocalLLM, resolveThreads, sleep } from "./config/cpu-guard";
+import { canLoadLocalLLM, sleep } from "./config/cpu-guard";
 import { ensureModel, loadLocalModel, LocalLLMUnavailableError, type LocalModel } from "./local-llm/model-loader";
 import { refineOutline } from "./local-llm/refiner";
+import { enrichOutline } from "./local-llm/enricher";
 import { markStage, saveJobState, type ChunkState } from "./job/state";
 import type { ProgressTracker } from "./job/progress";
 import { formatTimestamp } from "../lib/youtube/url";
 import { combineProse, combineMasterpacks, planChunks, type ProducedPart } from "./long-video";
+import { buildAdaptiveLeaves, type LeafPart } from "./chunk-adaptive";
+import { getDepthTier, enrichmentPassesFor, formatDepthTable } from "./config/depth-tiers";
+import { writeMasterpack } from "./emit/masterpack";
+import type { DraftChapter } from "./segment/cluster";
 import type { PipelineOptions, PipelineResult } from "./pipeline";
 
 export interface ChunkedPipelineInput {
@@ -38,20 +37,16 @@ export interface ChunkedPipelineInput {
   video?: FetchedVideo | null;
 }
 
-async function readJson<T>(path: string): Promise<T | null> {
-  try {
-    return JSON.parse(await readFile(path, "utf8")) as T;
-  } catch {
-    return null;
-  }
-}
-
 async function readText(path: string): Promise<string | null> {
   try {
     return await readFile(path, "utf8");
   } catch {
     return null;
   }
+}
+
+function chunkKey(start: number, end: number): string {
+  return `${Math.round(start)}-${Math.round(end)}`;
 }
 
 export async function runChunkedPipeline(input: ChunkedPipelineInput): Promise<PipelineResult> {
@@ -65,6 +60,8 @@ export async function runChunkedPipeline(input: ChunkedPipelineInput): Promise<P
       onWarn: log,
       maxVideoMinutes: config.maxVideoMinutes,
       allowLong: true,
+      sourceLangOverride: options.sourceLang,
+      sourceLangFallback: config.sourceLangFallback,
     });
   }
   markStage(job, "FETCH", "done", `${video.segments.length} segments, ${video.sourceLang}`);
@@ -73,23 +70,16 @@ export async function runChunkedPipeline(input: ChunkedPipelineInput): Promise<P
   const chunkMinutes = config.chunkMinutes > 0 ? config.chunkMinutes : 90;
   const plan = planChunks(video, config);
   const windows = plan.map((entry) => entry.window);
+  const splitLimit = Math.round(MAX_INPUT_TOKENS_PER_CALL * 0.9);
 
-  const previousChunks = job.chunks ?? [];
-  const chunks: ChunkState[] = windows.map((window, index) => {
-    const previous = previousChunks[index];
-    const done = previous?.status === "done";
-    return {
-      index,
-      start: window.start,
-      end: window.end,
-      status: done ? "done" : "pending",
-      prosePath: done ? previous?.prosePath : undefined,
-      apiTokens: done ? previous?.apiTokens : undefined,
-      costUsd: done ? previous?.costUsd : undefined,
-    };
-  });
-  job.chunks = chunks;
-  await saveJobState(statePath, job);
+  const previousByKey = new Map<string, ChunkState>();
+  for (const previous of job.chunks ?? []) {
+    if (previous.status === "done" && previous.prosePath) {
+      previousByKey.set(chunkKey(previous.start, previous.end), previous);
+    }
+  }
+
+  log(formatDepthTable(depth, video.duration));
 
   const estimate = estimateJob(video.duration, chunkMinutes, PRICING.inputPerMillion, PRICING.outputPerMillion);
   log(
@@ -113,7 +103,7 @@ export async function runChunkedPipeline(input: ChunkedPipelineInput): Promise<P
     log(`Budget check: ${windows.length} calls → no daily cap on ${budget.provider}`);
   }
 
-  resetApiCallCount(windows.length);
+  resetApiCallCount(windows.length * 4);
 
   let model: LocalModel | null = null;
   if (!options.noRefine && !skipApi) {
@@ -133,129 +123,165 @@ export async function runChunkedPipeline(input: ChunkedPipelineInput): Promise<P
     }
   }
 
+  const enrichmentPasses = enrichmentPassesFor(depth, config.enrichmentPasses);
+  let translationFailed = false;
+
   const chunkDir = join(jobDir, "chunks");
   await mkdir(chunkDir, { recursive: true });
 
   const produced: ProducedPart[] = [];
+  const chunkStates: ChunkState[] = [];
   let totalCost = 0;
   let totalInputTokens = 0;
+  let apiCallsMade = 0;
+  let languageMismatch = false;
 
   tracker.begin("SEGMENT");
+
+  const refine = model
+    ? async (chapters: DraftChapter[]): Promise<{ chapters: DraftChapter[]; notes: string[] }> => {
+        let current = chapters;
+        try {
+          const refined = await refineOutline(current, {
+            model,
+            config,
+            sourceLang: video!.sourceLang,
+            targetLang,
+          });
+          current = refined.chapters;
+          notes.push(...refined.notes);
+          if (refined.translationFailed) translationFailed = true;
+        } catch (error) {
+          notes.push(`Refinement skipped (${error instanceof Error ? error.message : String(error)}).`);
+        }
+        if (enrichmentPasses > 0) {
+          try {
+            const enriched = await enrichOutline(current, { model, config, passes: enrichmentPasses });
+            current = enriched.chapters;
+            notes.push(...enriched.notes);
+          } catch (error) {
+            notes.push(`Enrichment skipped (${error instanceof Error ? error.message : String(error)}).`);
+          }
+        }
+        return { chapters: current, notes: [] };
+      }
+    : undefined;
 
   try {
     for (let index = 0; index < windows.length; index++) {
       const window = windows[index];
       const label = `Chunk ${index + 1}/${windows.length}`;
-      const chunkPath = join(chunkDir, String(index + 1).padStart(2, "0"));
-      const proseFile = join(chunkPath, "notes.md");
-      const mpFile = join(chunkPath, "masterpack.json");
-      const txtFile = join(chunkPath, "masterpack.txt");
 
-      if (chunks[index].status === "done") {
-        const prose = await readText(proseFile);
-        const mp = await readJson<Masterpack>(mpFile);
-        if (prose !== null && mp) {
-          produced.push({ window, prose, masterpack: mp });
-          totalCost += chunks[index].costUsd ?? 0;
-          totalInputTokens += chunks[index].apiTokens ?? 0;
-          log(`${label}: reused from previous run.`);
-          tracker.set((index + 1) / windows.length);
-          continue;
-        }
-        chunks[index].status = "pending";
-      }
-
-      await mkdir(chunkPath, { recursive: true });
-
-      const subVideo: FetchedVideo = plan[index].subVideo;
-
-      const scrubbed = scrub(subVideo);
-      if (!scrubbed.blocks.length) {
-        log(`${label}: no speech, skipping.`);
-        chunks[index].status = "done";
-        chunks[index].apiTokens = 0;
-        chunks[index].costUsd = 0;
-        await saveJobState(statePath, job);
-        continue;
-      }
-
-      const cacheId = `${video.videoId}-chunk${index + 1}`;
-      let embedded = readCache(config.cacheDir, cacheId) ?? [];
-      if (!embedded.length) {
-        embedded = await embedBlocks(scrubbed.blocks, {
-          batchSize: config.batchSize,
-          batchPauseMs: config.batchPauseMs,
-          threads: resolveThreads(config),
-          modelsDir: config.modelsDir,
-          onProgress: (done, total) => tracker.set((index + done / Math.max(1, total)) / windows.length),
-        });
-        writeCache(config.cacheDir, cacheId, embedded);
-      }
-
-      const outline = buildOutline(embedded, subVideo.chapters, depth);
-      let chapters = outline.chapters;
-      if (model) {
-        try {
-          const refined = await refineOutline(chapters, {
-            model,
-            config,
-            sourceLang: video.sourceLang,
-            targetLang,
-          });
-          chapters = refined.chapters;
-          notes.push(...refined.notes);
-        } catch (error) {
-          log(`${label}: refinement skipped (${error instanceof Error ? error.message : String(error)}).`);
-        }
-      }
-
-      const mp = buildMasterpack({
-        video: subVideo,
-        scrub: scrubbed,
-        outline: chapters,
-        depth,
-        targetLang,
-        passingMentions: outline.passingMentions,
-      });
-      const text = masterpackToText(mp);
-      await writeFile(mpFile, `${JSON.stringify(mp, null, 2)}\n`, "utf8");
-      await writeFile(txtFile, text, "utf8");
-
-      let prose: string;
-      if (skipApi) {
-        prose = `# ${subVideo.title}\n\n(${label}: API skipped in --dry-run.)\n`;
-        chunks[index].apiTokens = 0;
-        chunks[index].costUsd = 0;
-      } else {
-        const result = await formatMasterpack({
+      const leaves: LeafPart[] = await buildAdaptiveLeaves(
+        video,
+        window,
+        {
+          video,
           config,
-          masterpack: mp,
-          text,
           depth,
           targetLang,
-          force: options.force,
-          chunkIndex: index,
-          onRetry: (attempt, waitMs, reason) =>
-            log(`${label}: API retry ${attempt} in ${Math.round(waitMs / 1000)}s (${reason})`),
+          useCache: true,
+          onProgress: (step) => log(`${label}: ${step}`),
+          refine,
+        },
+        splitLimit,
+      );
+
+      for (let leafIndex = 0; leafIndex < leaves.length; leafIndex++) {
+        const leaf = leaves[leafIndex];
+        const flatIndex = chunkStates.length;
+        const key = chunkKey(leaf.window.start, leaf.window.end);
+        const leafLabel = leaves.length > 1 ? `${label}.${leafIndex + 1}` : label;
+        const chunkPath = join(chunkDir, String(flatIndex + 1).padStart(3, "0"));
+        const proseFile = join(chunkPath, "notes.md");
+        const mpFile = join(chunkPath, "masterpack.json");
+        const txtFile = join(chunkPath, "masterpack.txt");
+
+        const previous = previousByKey.get(key);
+        if (previous?.prosePath) {
+          const prose = await readText(previous.prosePath);
+          if (prose !== null) {
+            produced.push({ window: leaf.window, prose, masterpack: leaf.masterpack });
+            chunkStates.push({
+              index: flatIndex,
+              start: leaf.window.start,
+              end: leaf.window.end,
+              status: "done",
+              prosePath: previous.prosePath,
+              apiTokens: previous.apiTokens ?? 0,
+              costUsd: previous.costUsd ?? 0,
+              inputTokens: previous.inputTokens ?? 0,
+              outputTokens: previous.outputTokens ?? 0,
+              apiCallMade: true,
+              apiCalls: 1,
+            });
+            totalCost += previous.costUsd ?? 0;
+            totalInputTokens += previous.apiTokens ?? 0;
+            log(`${leafLabel}: reused from previous run.`);
+            continue;
+          }
+        }
+
+        await mkdir(chunkPath, { recursive: true });
+        await writeFile(mpFile, `${JSON.stringify(leaf.masterpack, null, 2)}\n`, "utf8");
+        await writeFile(txtFile, leaf.text, "utf8");
+
+        let prose: string;
+        let inputTokens = leaf.tokens;
+        let outputTokens = 0;
+        let costUsd = 0;
+        let apiCallMade = false;
+
+        if (skipApi) {
+          prose = `# ${leaf.masterpack.title}\n\n(${leafLabel}: API skipped in --dry-run.)\n`;
+        } else {
+          const result = await formatMasterpack({
+            config,
+            masterpack: leaf.masterpack,
+            text: leaf.text,
+            depth,
+            targetLang,
+            force: options.force,
+            chunkIndex: flatIndex,
+            onRetry: (attempt, waitMs, reason) =>
+              log(`${leafLabel}: API retry ${attempt} in ${Math.round(waitMs / 1000)}s (${reason})`),
+            onLog: log,
+          });
+          prose = result.prose;
+          inputTokens = result.tokens;
+          outputTokens = result.outputTokens;
+          costUsd = result.costUsd;
+          apiCallMade = true;
+          apiCallsMade++;
+          if (result.languageMismatch) languageMismatch = true;
+          totalInputTokens += result.tokens;
+          totalCost += result.costUsd;
+          log(
+            `${leafLabel}: API ok, ${result.tokens.toLocaleString()} in / ${result.outputTokens.toLocaleString()} out, ~${formatUsd(result.costUsd)}.`,
+          );
+        }
+
+        await writeFile(proseFile, `${prose}\n`, "utf8");
+        chunkStates.push({
+          index: flatIndex,
+          start: leaf.window.start,
+          end: leaf.window.end,
+          status: "done",
+          prosePath: proseFile,
+          apiTokens: inputTokens,
+          costUsd,
+          inputTokens,
+          outputTokens,
+          apiCallMade,
+          apiCalls: apiCallMade ? 1 : 0,
         });
-        prose = result.prose;
-        chunks[index].apiTokens = result.tokens;
-        chunks[index].costUsd = result.costUsd;
-        totalInputTokens += result.tokens;
-        totalCost += result.costUsd;
-        log(
-          `${label}: API ok, ${result.tokens.toLocaleString()} in / ${result.outputTokens.toLocaleString()} out, ~${formatUsd(result.costUsd)}.`,
-        );
+        produced.push({ window: leaf.window, prose, masterpack: leaf.masterpack });
+
+        job.chunks = chunkStates.slice();
+        await saveJobState(statePath, job);
       }
 
-      await writeFile(proseFile, `${prose}\n`, "utf8");
-      chunks[index].status = "done";
-      chunks[index].prosePath = proseFile;
-      await saveJobState(statePath, job);
-
-      produced.push({ window, prose, masterpack: mp });
       tracker.set((index + 1) / windows.length);
-
       if (config.chunkPauseMs > 0 && index < windows.length - 1) {
         await sleep(config.chunkPauseMs);
       }
@@ -270,12 +296,35 @@ export async function runChunkedPipeline(input: ChunkedPipelineInput): Promise<P
     );
   }
 
+  if (chunkStates.length < 1) {
+    throw new Error("[CHUNK] Assertion failed: the chunker produced no chunks → this is a bug, please report it.");
+  }
+  if (!skipApi && apiCallsMade !== chunkStates.length) {
+    throw new Error(
+      `[CHUNK] Assertion failed: ${apiCallsMade} API calls for ${chunkStates.length} chunks — every chunk must make exactly one call.`,
+    );
+  }
+
+  const tokenTable = chunkStates
+    .map(
+      (chunk) =>
+        `  chunk ${String(chunk.index + 1).padStart(2, "0")}  ${formatTimestamp(chunk.start)}-${formatTimestamp(chunk.end)}  in ${String(chunk.inputTokens ?? 0).padStart(6)}  out ${String(chunk.outputTokens ?? 0).padStart(5)}  call ${chunk.apiCallMade ? "yes" : "no"}`,
+    )
+    .join("\n");
+  log(`Per-chunk token breakdown:\n${tokenTable}`);
+
+  job.languageMismatch = languageMismatch;
+  job.translationFailed = translationFailed;
+  if (languageMismatch) {
+    log("WARNING: the API output language did not match the target language. The PDF may not be fully translated.");
+  }
+
   markStage(job, "SCRUB", "done", "per-chunk");
   markStage(job, "EMBED", "done", "per-chunk");
   markStage(job, "REFINE", model ? "done" : "skipped", model ? "per-chunk" : "local model unavailable");
-  markStage(job, "SEGMENT", "done", `${windows.length} chunks`);
+  markStage(job, "SEGMENT", "done", `${chunkStates.length} chunks`);
   markStage(job, "EMIT", "done", `${produced.length} parts`);
-  markStage(job, "API", skipApi ? "skipped" : "done", skipApi ? "--dry-run" : `${windows.length} chunk calls`);
+  markStage(job, "API", skipApi ? "skipped" : "done", skipApi ? "--dry-run" : `${apiCallsMade} chunk calls`);
   await saveJobState(statePath, job);
 
   const combinedProse = combineProse(produced, video);
@@ -311,7 +360,7 @@ export async function runChunkedPipeline(input: ChunkedPipelineInput): Promise<P
 
   if (!skipApi) {
     log(
-      `Done: ${windows.length} chunks, ${windows.length} API calls, ${totalInputTokens.toLocaleString()} input tokens, ~${formatUsd(totalCost)} total.`,
+      `Done: ${chunkStates.length} chunks, ${apiCallsMade} API calls, ${totalInputTokens.toLocaleString()} input tokens, ~${formatUsd(totalCost)} total.`,
     );
   }
 

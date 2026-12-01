@@ -72,7 +72,7 @@ export function getDepthTier(depth: Depth): DepthTier {
 
 export function enrichmentPassesFor(depth: Depth, override?: number | null): number {
   const base = getDepthTier(depth).enrichmentPasses;
-  if (typeof override === "number" && Number.isFinite(override) && override >= 0) {
+  if (typeof override === "number" && Number.isFinite(override)) {
     return Math.min(3, Math.max(0, Math.floor(override)));
   }
   return Math.min(3, base);

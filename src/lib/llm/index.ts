@@ -116,10 +116,34 @@ export async function complete(
   opts: { temperature?: number; maxTokens?: number } = {},
 ): Promise<string> {
   assertConfigured(cfg);
-  const model = resolveModel(cfg);
+  const primary = resolveModel(cfg);
   const temperature = opts.temperature ?? 0.3;
   const maxTokens = opts.maxTokens ?? 4096;
   const timeoutMs = timeoutFor(cfg, maxTokens);
+
+  const candidates = [primary, ...(cfg.fallbackModels ?? []).filter((m) => m.trim() && m.trim() !== primary)].slice(0, 6);
+  let lastError: unknown;
+  for (const model of candidates) {
+    try {
+      return await completeWithModel(cfg, model, messages, { temperature, maxTokens }, timeoutMs);
+    } catch (err) {
+      lastError = err;
+      const message = err instanceof Error ? err.message : String(err);
+      const canSwitch = /404|model|429|rate limit|timed out|timeout|503|502|504|ECONNRESET|ETIMEDOUT|empty|no available/i.test(message);
+      if (!canSwitch) break;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("Request failed.");
+}
+
+async function completeWithModel(
+  cfg: LlmConfig,
+  model: string,
+  messages: ChatMessage[],
+  opts: { temperature: number; maxTokens: number },
+  timeoutMs: number,
+): Promise<string> {
+  const { temperature, maxTokens } = opts;
 
   if (cfg.provider === "gemini") {
     const system = messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");

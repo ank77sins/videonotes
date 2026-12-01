@@ -18,6 +18,9 @@ export interface ParsedArgs {
   estimateTokens: boolean;
   chunkMinutes?: number;
   maxChunks?: number;
+  enrichmentPass?: number;
+  provider?: string;
+  sourceLang?: string;
   configAction?: "get" | "set" | "path" | "list";
   configKey?: string;
   configValue?: string;
@@ -30,7 +33,18 @@ export class ArgsError extends Error {
   }
 }
 
-const VALUE_FLAGS = new Set(["--depth", "--lang", "--out", "--cookies", "--batch", "--chunk-minutes", "--max-chunks"]);
+const VALUE_FLAGS = new Set([
+  "--depth",
+  "--lang",
+  "--out",
+  "--cookies",
+  "--batch",
+  "--chunk-minutes",
+  "--max-chunks",
+  "--enrichment-pass",
+  "--provider",
+  "--source-lang",
+]);
 
 export function parseArgs(argv: string[]): ParsedArgs {
   const args: ParsedArgs = {
@@ -97,7 +111,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
       if (!value || value.startsWith("--")) throw new ArgsError(`[CLI] ${arg} needs a value → add a value after it, e.g. ${arg} <value>.`);
       i++;
       if (arg === "--depth") {
-        if (!isDepth(value)) throw new ArgsError(`[CLI] --depth must be brief, standard or deep (got "${value}") → use one of those three.`);
+        if (!isDepth(value)) throw new ArgsError(`[CLI] --depth must be cheatsheet, brief, standard, deep or exhaustive (got "${value}") → use one of those five.`);
         args.depth = value;
       } else if (arg === "--lang") {
         args.lang = value;
@@ -115,13 +129,21 @@ export function parseArgs(argv: string[]): ParsedArgs {
         const chunks = Number(value);
         if (!Number.isFinite(chunks) || chunks < 1) throw new ArgsError(`[CLI] --max-chunks must be a whole number >= 1 (got "${value}") → e.g. --max-chunks 60.`);
         args.maxChunks = Math.floor(chunks);
+      } else if (arg === "--enrichment-pass") {
+        const passes = Number(value);
+        if (!Number.isFinite(passes) || passes < 0) throw new ArgsError(`[CLI] --enrichment-pass must be a number >= 0 (got "${value}") → e.g. --enrichment-pass 3.`);
+        args.enrichmentPass = Math.floor(passes);
+      } else if (arg === "--provider") {
+        args.provider = value;
+      } else if (arg === "--source-lang") {
+        args.sourceLang = value;
       }
       continue;
     }
 
     if (arg.startsWith("--depth=")) {
       const value = arg.slice("--depth=".length);
-      if (!isDepth(value)) throw new ArgsError(`[CLI] --depth must be brief, standard or deep (got "${value}") → use one of those three.`);
+      if (!isDepth(value)) throw new ArgsError(`[CLI] --depth must be cheatsheet, brief, standard, deep or exhaustive (got "${value}") → use one of those five.`);
       args.depth = value;
       continue;
     }
@@ -153,6 +175,20 @@ export function parseArgs(argv: string[]): ParsedArgs {
       const chunks = Number(value);
       if (!Number.isFinite(chunks) || chunks < 1) throw new ArgsError(`[CLI] --max-chunks must be a whole number >= 1 (got "${value}") → e.g. --max-chunks 60.`);
       args.maxChunks = Math.floor(chunks);
+      continue;
+    }
+    if (arg.startsWith("--enrichment-pass=")) {
+      const passes = Number(arg.slice("--enrichment-pass=".length));
+      if (!Number.isFinite(passes) || passes < 0) throw new ArgsError(`[CLI] --enrichment-pass must be a number >= 0 → e.g. --enrichment-pass 3.`);
+      args.enrichmentPass = Math.floor(passes);
+      continue;
+    }
+    if (arg.startsWith("--provider=")) {
+      args.provider = arg.slice("--provider=".length);
+      continue;
+    }
+    if (arg.startsWith("--source-lang=")) {
+      args.sourceLang = arg.slice("--source-lang=".length);
       continue;
     }
     if (arg.startsWith("-")) throw new ArgsError(`[CLI] Unknown option: ${arg} → run videonotes --help for the full list.`);
@@ -209,7 +245,7 @@ USAGE
   videonotes costs             Show accumulated API cost estimates
 
 OPTIONS
-  --depth <level>   brief | standard | deep        (default: standard)
+  --depth <level>   cheatsheet | brief | standard | deep | exhaustive (default: standard)
   --lang <code>     target language, e.g. en, hi, es (default: from config)
   --out <dir>       output directory for masterpack, notes and PDF
   --cookies <file>  cookies.txt for age-restricted videos
@@ -217,6 +253,9 @@ OPTIONS
   --allow-long      process a long video in one call instead of chunking
   --chunk-minutes <n>  split videos longer than maxVideoMinutes into n-minute chunks (default 90; 0 disables)
   --max-chunks <n>  refuse videos that would need more than n chunks (default 60)
+  --enrichment-pass <n>  local LLM cleanup passes per chunk (default: from the depth tier, max 3)
+  --provider <name>  inferbase | custom | groq | openrouter | nvidia | gemini | freellmapi
+  --source-lang <code>  force the detected source language (e.g. hi, en)
   --debug-entities  write debug/entities-<id>.json and debug/merges.txt
   --estimate-tokens print the chunk count, token totals and cost for a URL, then exit
   --dry-run         stop after the masterpack; skip the API and the PDF

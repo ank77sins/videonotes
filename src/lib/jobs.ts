@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { FRAME_DIR, PDF_DIR, insertJob, updateJob } from "./db";
+import { probeModels } from "@/lib/llm/health";
 import { buildNotes } from "./notes/summarize";
 import { renderPdf } from "./pdf/render";
 import { dedupeFrames } from "./slides/dedupe";
@@ -244,7 +245,33 @@ async function runJob(id: string, input: StartJobInput): Promise<void> {
 
   checkCancelled(id);
   progress(72, "Writing notes", "Summarizing the transcript");
-  const { notes, usedAi } = await buildNotes(segments, meta, options, slides, llm, (step, pct) =>
+
+  let effectiveLlm = llm;
+  if (llm.provider !== "none" && (llm.apiKey || llm.provider === "ollama")) {
+    try {
+      const probe = await probeModels(llm);
+      if (probe.ok && probe.model) {
+        if (probe.model !== llm.model) {
+          updateJob(id, { message: `Switched to "${probe.model}" — the previous model did not answer.` });
+        }
+        effectiveLlm = {
+          ...llm,
+          model: probe.model,
+          fallbackModels: probe.fallbacks.filter((model) => model !== probe.model),
+        };
+      } else {
+        updateJob(id, {
+          message: `The AI model did not answer: ${probe.error ?? "no response"}. Trying the remaining models…`,
+        });
+      }
+    } catch (err) {
+      updateJob(id, {
+        message: `Could not reach the AI model: ${err instanceof Error ? err.message : "no response"}.`,
+      });
+    }
+  }
+
+  const { notes, usedAi } = await buildNotes(segments, meta, options, slides, effectiveLlm, (step, pct) =>
     progress(72 + pct * 0.18, step),
   );
 

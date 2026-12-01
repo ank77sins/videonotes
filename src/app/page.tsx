@@ -6,7 +6,7 @@ import { FileText, History, Settings as SettingsIcon } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { UrlForm, type LoadedVideo } from "@/components/url-form";
+import { UrlForm, type LoadedVideo, type HealthReport } from "@/components/url-form";
 import { PdfOptionsForm } from "@/components/pdf-options-form";
 import { ProgressView } from "@/components/progress-view";
 import { SettingsDialog } from "@/components/settings-dialog";
@@ -44,6 +44,32 @@ export default function Home() {
     saveSettings(next);
     setSettings(next);
     toast.success("AI settings saved");
+  };
+
+  const handleModelHealth = (report: HealthReport) => {
+    if (!report.ok) {
+      toast.warning(
+        `The AI model did not answer. ${report.error ?? "The PDF will fall back to device-only notes."}`,
+      );
+      return;
+    }
+    if (report.model && report.model !== settings.model) {
+      const next: Settings = {
+        ...settings,
+        model: report.model,
+        fallbackModels: report.fallbacks.filter((model) => model !== report.model),
+      };
+      saveSettings(next);
+      setSettings(next);
+      toast.success(`Switched to "${report.model}" — the previous model did not answer.`);
+    } else {
+      const next: Settings = {
+        ...settings,
+        fallbackModels: report.fallbacks.filter((model) => model !== settings.model),
+      };
+      saveSettings(next);
+      setSettings(next);
+    }
   };
 
   const handleGenerate = async (options: PdfOptions) => {
@@ -166,6 +192,8 @@ export default function Home() {
           <CardContent>
             {step === "link" ? (
               <UrlForm
+                llm={isAiEnabled(settings) ? toLlmConfig(settings) : null}
+                onModelHealth={handleModelHealth}
                 onLoaded={(v) => {
                   setVideo(v);
                   setStep("options");

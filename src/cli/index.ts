@@ -14,6 +14,7 @@ import { estimateJob } from "../core/api/preflight-estimate";
 import { fetchVideo } from "../core/fetch";
 import { planChunks, shouldChunk } from "../core/long-video";
 import { DEPTHS } from "../core/types";
+import { getDepthTier, formatDepthTable } from "../core/config/depth-tiers";
 import { formatTimestamp } from "../lib/youtube/url";
 
 const VERSION = "0.2.0";
@@ -25,10 +26,32 @@ function envOverrides(): Partial<Config> {
   if (process.env.INFERBASE_API_KEY) overrides.apiKey = process.env.INFERBASE_API_KEY;
   if (process.env.INFERBASE_BASE_URL) overrides.apiBaseUrl = process.env.INFERBASE_BASE_URL;
   if (process.env.INFERBASE_MODEL) overrides.apiModel = process.env.INFERBASE_MODEL;
-  if (process.env.VIDEONOTES_DEPTH === "brief" || process.env.VIDEONOTES_DEPTH === "standard" || process.env.VIDEONOTES_DEPTH === "deep") {
-    overrides.defaultDepth = process.env.VIDEONOTES_DEPTH;
+  if (process.env.FREELLMAPI_API_KEY && !overrides.apiKey) overrides.apiKey = process.env.FREELLMAPI_API_KEY;
+  if (process.env.VIDEONOTES_PROVIDER) {
+    const provider = process.env.VIDEONOTES_PROVIDER.toLowerCase();
+    if (["inferbase", "custom", "groq", "openrouter", "nvidia", "gemini", "freellmapi", "none"].includes(provider)) {
+      overrides.apiProvider = provider as Config["apiProvider"];
+    }
+  }
+  if (process.env.VIDEONOTES_ENRICHMENT_PASSES) {
+    const passes = Number(process.env.VIDEONOTES_ENRICHMENT_PASSES);
+    if (Number.isFinite(passes) && passes >= 0) overrides.enrichmentPasses = Math.floor(passes);
+  }
+  const depths = ["cheatsheet", "brief", "standard", "deep", "exhaustive"];
+  if (depths.includes(process.env.VIDEONOTES_DEPTH ?? "")) {
+    overrides.defaultDepth = process.env.VIDEONOTES_DEPTH as Config["defaultDepth"];
   }
   return overrides;
+}
+
+async function confirm(question: string): Promise<boolean> {
+  if (!process.stdin.isTTY) return true;
+  process.stdout.write(`${question} [Y/n] `);
+  const answer = await new Promise<string>((resolve) => {
+    process.stdin.setEncoding("utf8");
+    process.stdin.once("data", (chunk: string) => resolve(chunk.trim()));
+  });
+  return answer === "" || /^y(es)?$/i.test(answer);
 }
 
 function maskSecret(key: string, value: unknown): unknown {
@@ -117,7 +140,33 @@ async function runJob(parsed: ReturnType<typeof parseArgs>): Promise<number> {
   const config = loadConfig(envOverrides());
   if (parsed.chunkMinutes !== undefined) config.chunkMinutes = parsed.chunkMinutes;
   if (parsed.maxChunks !== undefined) config.maxChunks = parsed.maxChunks;
+  if (parsed.enrichmentPass !== undefined) config.enrichmentPasses = parsed.enrichmentPass;
+  if (parsed.provider) {
+    const provider = parsed.provider.toLowerCase();
+    const allowed: Config["apiProvider"][] = ["inferbase", "custom", "groq", "openrouter", "nvidia", "gemini", "freellmapi", "none"];
+    if (!allowed.includes(provider as Config["apiProvider"])) {
+      throw new ArgsError(`[CLI] Unknown provider "${parsed.provider}" → use one of: ${allowed.join(", ")}.`);
+    }
+    config.apiProvider = provider as Config["apiProvider"];
+    if (provider === "freellmapi") {
+      config.apiKey = process.env.FREELLLMAPI_API_KEY?.trim() || config.apiKey;
+      config.apiBaseUrl = process.env.FREELLLMAPI_BASE_URL || config.apiBaseUrl;
+      config.apiModel = process.env.FREELLLMAPI_MODEL || config.apiModel;
+    }
+  }
   const isTty = process.stdout.isTTY;
+
+  console.log(formatDepthTable(parsed.depth, 0));
+  console.log(`Provider selected: ${config.apiProvider}`);
+  if (!isTty || parsed.json) {
+    // non-interactive: continue without a prompt
+  } else {
+    const ok = await confirm("Continue?");
+    if (!ok) {
+      console.log("Cancelled.");
+      return 0;
+    }
+  }
 
   const result = await runPipeline(config, {
     url: parsed.url,
@@ -130,6 +179,7 @@ async function runJob(parsed: ReturnType<typeof parseArgs>): Promise<number> {
     cookiesPath: parsed.cookies,
     resume: parsed.resume,
     allowLong: parsed.allowLong,
+    sourceLang: parsed.sourceLang,
     debugEntities: parsed.debugEntities,
     onLog: isTty && !parsed.json ? (message) => process.stderr.write(`\r${" ".repeat(70)}\r${message}\n`) : undefined,
     onProgress: isTty && !parsed.json ? printProgress : undefined,

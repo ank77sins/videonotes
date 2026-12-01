@@ -13,6 +13,7 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import type { TranscriptSegment, VideoMeta } from "@/lib/types";
+import type { LlmConfig } from "@/lib/types";
 
 function fileId(name: string): string {
   let hash = 0;
@@ -42,7 +43,24 @@ interface VideoResponse {
   tempFilePath?: string;
 }
 
-export function UrlForm({ onLoaded }: { onLoaded: (v: LoadedVideo) => void }) {
+export interface HealthReport {
+  ok: boolean;
+  model: string;
+  reply?: string;
+  fallbacks: string[];
+  error?: string;
+  tested: { model: string; ok: boolean; error?: string }[];
+}
+
+export function UrlForm({
+  onLoaded,
+  llm,
+  onModelHealth,
+}: {
+  onLoaded: (v: LoadedVideo) => void;
+  llm?: LlmConfig | null;
+  onModelHealth?: (report: HealthReport) => void;
+}) {
   const [url, setUrl] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -54,9 +72,32 @@ export function UrlForm({ onLoaded }: { onLoaded: (v: LoadedVideo) => void }) {
   const [tempFilePath, setTempFilePath] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
+  const checkModelHealth = async (): Promise<void> => {
+    if (!llm || llm.provider === "none" || !onModelHealth) return;
+    try {
+      const res = await fetch("/api/llm/health", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ llm }),
+      });
+      const data = (await res.json()) as HealthReport;
+      onModelHealth(data);
+      if (data.ok && data.model && data.model !== llm.model) {
+        toast.success(`Model "${data.model}" is answering. Switched to it automatically.`);
+      } else if (!data.ok) {
+        toast.warning(
+          `The model did not answer. ${data.error ?? "Trying another model from the same key."}`,
+        );
+      }
+    } catch {
+      // a failed health check must never block loading the video
+    }
+  };
+
   const submit = async (manualTranscript?: string) => {
     setError(null);
     setLoading(true);
+    void checkModelHealth();
     try {
       const res = await fetch("/api/video", {
         method: "POST",

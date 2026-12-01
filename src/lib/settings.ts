@@ -5,6 +5,7 @@ export interface Settings {
   apiKey: string;
   model: string;
   baseUrl: string;
+  fallbackModels: string[];
 }
 
 const STORAGE_KEY = "ytpdf.settings.v1";
@@ -14,12 +15,14 @@ export const DEFAULT_SETTINGS: Settings = {
   apiKey: "",
   model: "",
   baseUrl: "http://localhost:11434",
+  fallbackModels: [],
 };
 
 export const PROVIDER_BASE_URLS: Partial<Record<LlmProvider, string>> = {
   groq: "https://api.groq.com/openai/v1",
   openrouter: "https://openrouter.ai/api/v1",
   nvidia: "https://integrate.api.nvidia.com/v1",
+  freellmapi: "https://api.freellmapi.com/v1",
   ollama: "http://localhost:11434",
 };
 
@@ -28,6 +31,7 @@ export const PROVIDER_MODELS: Partial<Record<LlmProvider, string>> = {
   groq: "llama-3.3-70b-versatile",
   openrouter: "google/gemini-2.0-flash-exp:free",
   nvidia: "meta/llama-3.3-70b-instruct",
+  freellmapi: "default",
   ollama: "llama3.2:3b",
 };
 
@@ -54,6 +58,7 @@ export function toLlmConfig(settings: Settings): LlmConfig {
     apiKey: settings.apiKey.trim() || undefined,
     model: settings.model.trim() || undefined,
     baseUrl: settings.baseUrl.trim() || undefined,
+    fallbackModels: settings.fallbackModels.filter((model) => model.trim()),
   };
 }
 

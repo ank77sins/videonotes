@@ -19,6 +19,8 @@ import { renderMasterpackPdf } from "./pdf/renderer";
 import { canLoadLocalLLM, resolveThreads, shouldPauseForBattery, sleep } from "./config/cpu-guard";
 import { ensureModel, loadLocalModel, LocalLLMUnavailableError } from "./local-llm/model-loader";
 import { refineOutline, type RefineResult } from "./local-llm/refiner";
+import { enrichOutline } from "./local-llm/enricher";
+import { enrichmentPassesFor } from "./config/depth-tiers";
 import { ProgressTracker, type ProgressInfo } from "./job/progress";
 import {
   createJobState,
@@ -44,6 +46,7 @@ export interface PipelineOptions {
   cookiesPath?: string;
   resume?: boolean;
   allowLong?: boolean;
+  sourceLang?: string;
   debugEntities?: boolean;
   onProgress?: (info: ProgressInfo) => void;
   onLog?: (message: string) => void;
@@ -199,6 +202,8 @@ export async function runPipeline(config: Config, options: PipelineOptions): Pro
         onWarn: log,
         maxVideoMinutes: config.maxVideoMinutes,
         allowLong: options.allowLong || config.chunkMinutes > 0,
+        sourceLangOverride: options.sourceLang,
+        sourceLangFallback: config.sourceLangFallback,
       });
     }
     return ctx.video;
@@ -359,6 +364,19 @@ export async function runPipeline(config: Config, options: PipelineOptions): Pro
                 onProgress: (fraction) => tracker.set(fraction),
               });
               notes.push(...ctx.refined.notes);
+              job.translationFailed = ctx.refined.translationFailed;
+
+              const passes = enrichmentPassesFor(depth, config.enrichmentPasses);
+              if (passes > 0) {
+                const enriched = await enrichOutline(ctx.refined.chapters, {
+                  model,
+                  config,
+                  passes,
+                  onProgress: (pass, total) => tracker.set(pass / Math.max(1, total)),
+                });
+                ctx.refined = { ...ctx.refined, chapters: enriched.chapters };
+                notes.push(...enriched.notes);
+              }
               markStage(job, "REFINE", "done", ctx.refined.notes.join(" ") || "no changes");
               for (const note of ctx.refined.notes) log(note);
             } finally {
@@ -432,7 +450,12 @@ export async function runPipeline(config: Config, options: PipelineOptions): Pro
             force: options.force,
             onRetry: (attempt, waitMs, reason) =>
               log(`API retry ${attempt} in ${Math.round(waitMs / 1000)}s (${reason})`),
+            onLog: log,
           });
+          job.languageMismatch = result.languageMismatch;
+          if (result.languageMismatch) {
+            log(`WARNING: the API output language looks like "${result.detectedLang}" but the target was ${targetLang}.`);
+          }
           await writeFile(prosePath, `${result.prose}\n`, "utf8");
           job.artifacts.pdf = undefined;
           markStage(job, "API", "done", `${result.tokens} tokens, ${result.provider}`);

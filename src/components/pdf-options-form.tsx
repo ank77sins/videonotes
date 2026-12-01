@@ -14,6 +14,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { DEFAULT_OPTIONS, type PdfOptions, type VideoMeta } from "@/lib/types";
+import { DEPTH_TIERS } from "@/core/config/depth-tiers";
 import type { LoadedVideo } from "./url-form";
 import { VideoDownloadControl } from "./video-download";
 
@@ -61,6 +62,18 @@ export function PdfOptionsForm({
       setOptions(prev => ({ ...prev, includeSlides: false }));
     }
   }, [isLongVideo]);
+
+  const depthInfo = DEPTH_TIERS[
+    options.depth === "cheatsheet"
+      ? "cheatsheet"
+      : options.depth === "exhaustive"
+        ? "exhaustive"
+        : options.depth === "brief"
+          ? "brief"
+          : options.depth === "detailed"
+            ? "deep"
+            : "standard"
+  ];
 
   const set = <K extends keyof PdfOptions>(key: K, value: PdfOptions[K]) =>
     setOptions((prev) => ({ ...prev, [key]: value }));
@@ -217,9 +230,11 @@ export function PdfOptionsForm({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
+              <SelectItem value="cheatsheet">Cheatsheet — 1 page, formulas and names only</SelectItem>
               <SelectItem value="brief">Brief — 1-2 pages, the essentials</SelectItem>
               <SelectItem value="standard">Standard — 3-6 pages, recommended</SelectItem>
               <SelectItem value="detailed">Deep — 8-15 pages, most thorough</SelectItem>
+              <SelectItem value="exhaustive">Exhaustive — 20+ pages, near-transcript</SelectItem>
             </SelectContent>
           </Select>
           <p className="text-xs text-muted-foreground">

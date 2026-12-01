@@ -27,6 +27,7 @@ const PROVIDERS: { value: LlmProvider; label: string; hint: string }[] = [
   { value: "groq", label: "Groq (very fast)", hint: "Free API key from console.groq.com. Fastest hosted inference." },
   { value: "gemini", label: "Google Gemini", hint: "Free API key from Google AI Studio." },
   { value: "openrouter", label: "OpenRouter", hint: "Many models, some free." },
+  { value: "freellmapi", label: "FreeLLMAPI (free)", hint: "Free LLM API. Free key from freellmapi.com. Falls back to other models automatically." },
   { value: "custom", label: "Custom / free LLM API", hint: "Any OpenAI-compatible endpoint: paste the base URL, key and model." },
   { value: "ollama", label: "Ollama (local)", hint: "Runs on your machine. Slower on CPU, fully private." },
   { value: "none", label: "No AI (basic mode)", hint: "Offline extractive summaries. No key needed." },
@@ -38,6 +39,7 @@ const MODEL_HINTS: Record<LlmProvider, string> = {
   groq: PROVIDER_MODELS.groq ?? "",
   openrouter: PROVIDER_MODELS.openrouter ?? "",
   nvidia: PROVIDER_MODELS.nvidia ?? "",
+  freellmapi: PROVIDER_MODELS.freellmapi ?? "",
   custom: "auto",
   ollama: PROVIDER_MODELS.ollama ?? "",
 };
@@ -47,7 +49,14 @@ function isCloudProvider(provider: LlmProvider): boolean {
 }
 
 function canListModels(provider: LlmProvider): boolean {
-  return provider === "ollama" || provider === "custom" || provider === "nvidia" || provider === "groq" || provider === "openrouter";
+  return (
+    provider === "ollama" ||
+    provider === "custom" ||
+    provider === "nvidia" ||
+    provider === "groq" ||
+    provider === "openrouter" ||
+    provider === "freellmapi"
+  );
 }
 
 type TestState = { kind: "idle" } | { kind: "testing" } | { kind: "ok"; reply: string } | { kind: "error"; error: string };

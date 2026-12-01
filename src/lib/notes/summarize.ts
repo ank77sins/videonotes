@@ -2,6 +2,7 @@ import { complete, isConfigured } from "../llm";
 import { extractiveKeyPoints } from "../llm/extractive";
 import { loadConfig } from "@/core/config/loader";
 import { runLocalStages, runLocalStagesChunked, type LocalStagesResult } from "@/core/run-local";
+import { probeModels } from "@/lib/llm/health";
 import { formatMasterpack, resetApiCallCount } from "@/core/api/inferbase-client";
 import { shouldChunk, combineProse, combineMasterpacks, type ProducedPart } from "@/core/long-video";
 import { masterpackToNotes } from "@/core/notes-adapter";
@@ -26,8 +27,8 @@ const LOCAL_PASS_CHARS = 12_000;
 const MAX_PASSES = 8;
 
 const FINAL_TOKENS: Record<"cloud" | "local", Record<PdfOptions["depth"], number>> = {
-  cloud: { brief: 3000, standard: 6000, detailed: 8000 },
-  local: { brief: 1800, standard: 2400, detailed: 3000 },
+  cloud: { cheatsheet: 1500, brief: 3000, standard: 6000, detailed: 8000, exhaustive: 12000 },
+  local: { cheatsheet: 900, brief: 1800, standard: 2400, detailed: 3000, exhaustive: 5000 },
 };
 
 function isCloud(cfg: LlmConfig): boolean {
@@ -129,10 +130,14 @@ function styleInstruction(style: PdfOptions["style"]): string {
 
 function depthInstruction(depth: PdfOptions["depth"]): string {
   switch (depth) {
+    case "cheatsheet":
+      return "Length: cheatsheet. 1-2 sections. Formulas, dates and names only. No prose.";
     case "brief":
       return "Length: brief. 3-6 sections. Keep every fact but compress wording hard.";
     case "detailed":
       return "Length: thorough. 6-12 sections, keep examples, numbers and caveats in full.";
+    case "exhaustive":
+      return "Length: exhaustive. 12-25 sections, near-transcript coverage, keep every example and caveat.";
     default:
       return "Length: balanced. 4-9 sections.";
   }
@@ -516,8 +521,10 @@ function notesFromCompressed(
   };
 }
 
-function mapDepth(depth: PdfOptions["depth"]): "brief" | "standard" | "deep" {
+function mapDepth(depth: PdfOptions["depth"]): "cheatsheet" | "brief" | "standard" | "deep" | "exhaustive" {
   if (depth === "detailed") return "deep";
+  if (depth === "cheatsheet") return "cheatsheet";
+  if (depth === "exhaustive") return "exhaustive";
   if (depth === "brief") return "brief";
   return "standard";
 }
@@ -548,12 +555,15 @@ function languageCode(language: string | undefined): string {
   return LANGUAGE_CODES[value.toLowerCase()] ?? "en";
 }
 
-function coreProvider(cfg: LlmConfig): "inferbase" | "custom" | "groq" | "openrouter" | "nvidia" | "gemini" | "none" {
+function coreProvider(
+  cfg: LlmConfig,
+): "inferbase" | "custom" | "groq" | "openrouter" | "nvidia" | "gemini" | "freellmapi" | "none" {
   switch (cfg.provider) {
     case "groq":
     case "openrouter":
     case "nvidia":
     case "gemini":
+    case "freellmapi":
       return cfg.provider;
     case "custom":
       return "custom";
@@ -609,6 +619,7 @@ export async function buildNotes(
     apiProvider: coreProvider(cfg),
     apiBaseUrl: cfg.baseUrl ?? null,
     apiModel: cfg.model ?? null,
+    apiFallbackModels: cfg.fallbackModels ?? [],
     enableLocalLLM: false,
     defaultDepth: depth,
     defaultTargetLang: targetLang,
@@ -728,4 +739,15 @@ export async function buildNotes(
     const reason = error instanceof Error ? error.message : "The AI model failed.";
     return { notes: { ...buildLocalNotes(), warning: reason }, usedAi: false };
   }
+}
+
+/**
+ * Probes the configured model (and its fallbacks) once. Returns the model that
+ * actually answers, so the job never silently drops to device-only notes.
+ */
+export async function selectWorkingModel(cfg: LlmConfig): Promise<{ model: string; fallbacks: string[] } | null> {
+  if (!isConfigured(cfg)) return null;
+  const result = await probeModels(cfg);
+  if (!result.ok) return null;
+  return { model: result.model, fallbacks: result.fallbacks };
 }

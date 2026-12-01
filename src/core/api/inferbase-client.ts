@@ -76,6 +76,7 @@ export function llmConfigFromConfig(config: Config): LlmConfig {
           ? process.env.FREELLMAPI_BASE_URL || "https://api.freellmapi.com/v1"
           : undefined,
     model: config.apiModel ?? (provider === "freellmapi" ? process.env.FREELLMAPI_MODEL || "default" : undefined),
+    fallbackModels: config.apiFallbackModels ?? [],
   };
 }
 

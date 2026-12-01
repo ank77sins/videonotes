@@ -13,10 +13,11 @@ export interface LlmConfig {
   apiKey?: string;
   model?: string;
   baseUrl?: string;
+  fallbackModels?: string[];
 }
 
 export type NotesStyle = "notes" | "outline" | "study-guide" | "qa";
-export type Depth = "brief" | "standard" | "detailed";
+export type Depth = "cheatsheet" | "brief" | "standard" | "detailed" | "exhaustive";
 export type Tone = "neutral" | "academic" | "casual" | "professional";
 
 export interface PdfOptions {
