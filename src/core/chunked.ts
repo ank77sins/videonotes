@@ -10,15 +10,17 @@ import { readCache, writeCache } from "./embed/cache";
 import { buildOutline } from "./segment/outline-builder";
 import { buildMasterpack, masterpackToText, writeMasterpack } from "./emit/masterpack";
 import { formatMasterpack, resetApiCallCount } from "./api/inferbase-client";
-import { estimateCost, formatUsd } from "./api/cost";
+import { checkApiBudget } from "./api/budget-guard";
+import { estimateJob } from "./api/preflight-estimate";
+import { estimateCost, formatUsd, PRICING } from "./api/cost";
 import { renderMasterpackPdf } from "./pdf/renderer";
 import { canLoadLocalLLM, resolveThreads, sleep } from "./config/cpu-guard";
 import { ensureModel, loadLocalModel, LocalLLMUnavailableError, type LocalModel } from "./local-llm/model-loader";
 import { refineOutline } from "./local-llm/refiner";
 import { markStage, saveJobState, type ChunkState } from "./job/state";
 import type { ProgressTracker } from "./job/progress";
-import { splitByTime, chaptersForWindow, type TimeWindow } from "./chunk-split";
 import { formatTimestamp } from "../lib/youtube/url";
+import { combineProse, combineMasterpacks, planChunks, type ProducedPart } from "./long-video";
 import type { PipelineOptions, PipelineResult } from "./pipeline";
 
 export interface ChunkedPipelineInput {
@@ -34,79 +36,6 @@ export interface ChunkedPipelineInput {
   notes: string[];
   skipApi: boolean;
   video?: FetchedVideo | null;
-}
-
-interface ProducedPart {
-  window: TimeWindow;
-  prose: string;
-  masterpack: Masterpack;
-}
-
-function combineProse(parts: ProducedPart[], video: FetchedVideo): string {
-  const lines: string[] = [`# ${video.title}`];
-  parts.forEach((part, index) => {
-    const body = part.prose.trim().replace(/^#{1,6}\s+.*\n+/, "").trim();
-    lines.push(`## Part ${index + 1} — ${formatTimestamp(part.window.start)}–${formatTimestamp(part.window.end)}`);
-    if (body) lines.push(body);
-  });
-  return `${lines.join("\n\n")}\n`;
-}
-
-function combineMasterpacks(
-  parts: ProducedPart[],
-  video: FetchedVideo,
-  depth: Depth,
-  targetLang: string,
-): Masterpack {
-  const outline: MasterpackChapter[] = [];
-  parts.forEach((part, index) => {
-    for (const chapter of part.masterpack.outline) {
-      outline.push({
-        ...chapter,
-        chapter: parts.length > 1 ? `Part ${index + 1}: ${chapter.chapter}` : chapter.chapter,
-      });
-    }
-  });
-
-  const sum = (pick: (mp: Masterpack) => number): number =>
-    parts.reduce((total, part) => total + pick(part.masterpack), 0);
-
-  const originalChars = sum((mp) => mp.compression.originalChars);
-  const masterpackChars = sum((mp) => mp.compression.masterpackChars);
-  const estimatedTokens = sum((mp) => mp.compression.estimatedTokens);
-  const originalTokens = sum((mp) => mp.compression.breakdown?.originalTokens ?? 0);
-  const masterpackTokens = sum((mp) => mp.compression.breakdown?.masterpackTokens ?? 0);
-  const savingsPct = originalChars > 0 ? Math.max(0, Math.round((1 - masterpackChars / originalChars) * 100)) : 0;
-
-  return {
-    videoId: video.videoId,
-    title: video.title,
-    duration: video.duration,
-    sourceLang: video.sourceLang,
-    targetLang,
-    depth,
-    sourceCaptionType: video.sourceCaptionType,
-    contentFlags: video.contentFlags ?? [],
-    compression: {
-      originalChars,
-      masterpackChars,
-      estimatedTokens,
-      savings: `${savingsPct}%`,
-      breakdown: {
-        originalTokens,
-        masterpackTokens,
-        savingsPct,
-        apiTargetTokens: DEPTHS[depth].apiTargetTokens,
-      },
-    },
-    outline,
-    droppedFluff: {
-      sponsorSegments: sum((mp) => mp.droppedFluff.sponsorSegments),
-      fillerWordsRemoved: sum((mp) => mp.droppedFluff.fillerWordsRemoved),
-      duplicateLines: sum((mp) => mp.droppedFluff.duplicateLines),
-      passingMentions: sum((mp) => mp.droppedFluff.passingMentions),
-    },
-  };
 }
 
 async function readJson<T>(path: string): Promise<T | null> {
@@ -142,19 +71,8 @@ export async function runChunkedPipeline(input: ChunkedPipelineInput): Promise<P
   await saveJobState(statePath, job);
 
   const chunkMinutes = config.chunkMinutes > 0 ? config.chunkMinutes : 90;
-  const chunkSeconds = chunkMinutes * 60;
-  const windows = splitByTime(video.segments, chunkSeconds);
-  if (!windows.length) {
-    throw new Error(
-      "[CHUNK] No transcript segments to split: the transcript came back empty → retry the video, or pick one with working captions.",
-    );
-  }
-  if (windows.length > config.maxChunks) {
-    const hours = (video.duration / 3600).toFixed(1);
-    throw new Error(
-      `[CHUNK] Video is ${hours} h → ${windows.length} chunks of ${chunkMinutes} min, over the maxChunks cap of ${config.maxChunks} → raise maxChunks or chunkMinutes in config, or split the video manually.`,
-    );
-  }
+  const plan = planChunks(video, config);
+  const windows = plan.map((entry) => entry.window);
 
   const previousChunks = job.chunks ?? [];
   const chunks: ChunkState[] = windows.map((window, index) => {
@@ -173,15 +91,27 @@ export async function runChunkedPipeline(input: ChunkedPipelineInput): Promise<P
   job.chunks = chunks;
   await saveJobState(statePath, job);
 
-  const perChunkInput = Math.round(chunkMinutes * 120) + 900;
-  const perChunkOutput = DEPTHS[depth].apiTargetTokens;
-  const estimatedTotal = estimateCost(perChunkInput, perChunkOutput) * windows.length;
+  const estimate = estimateJob(video.duration, chunkMinutes, PRICING.inputPerMillion, PRICING.outputPerMillion);
   log(
-    `Long video (${formatTimestamp(video.duration)}) → ${windows.length} chunks of ~${chunkMinutes} min, one API call per chunk (cap ${config.maxChunks}).`,
+    `Long video (${formatTimestamp(video.duration)}) → ${windows.length} chunks of ~${chunkMinutes} min (${estimate.chunkCount} estimated), one API call per chunk (cap ${config.maxChunks}).`,
   );
-  log(
-    `Rough API cost for ${windows.length} chunks: ~${formatUsd(estimatedTotal)} (≈${formatUsd(estimateCost(perChunkInput, perChunkOutput))}/chunk, shown before any call).`,
-  );
+  log(`Estimated total input tokens:  ~${estimate.estimatedInputTokens.toLocaleString()}`);
+  log(`Estimated total output tokens: ~${estimate.estimatedOutputTokens.toLocaleString()}`);
+  log(`Estimated total cost:          ~${formatUsd(estimate.estimatedCostUsd)} (at current model rates)`);
+  log(`Provider: ${config.apiProvider}`);
+
+  const budget = checkApiBudget(windows.length, config.apiProvider);
+  if (!budget.safe) {
+    const warning = budget.warning ?? "This job may exceed the provider's daily call limit.";
+    if (!options.force) {
+      throw new Error(`[API] ${warning} → pass --force to run anyway, or raise maxChunks/chunkMinutes.`);
+    }
+    log(`WARNING: ${warning} Continuing because --force was set.`);
+  } else if (budget.dailyLimit !== null) {
+    log(`Budget check: ${windows.length} calls / ${budget.dailyLimit} → SAFE`);
+  } else {
+    log(`Budget check: ${windows.length} calls → no daily cap on ${budget.provider}`);
+  }
 
   resetApiCallCount(windows.length);
 
@@ -237,13 +167,7 @@ export async function runChunkedPipeline(input: ChunkedPipelineInput): Promise<P
 
       await mkdir(chunkPath, { recursive: true });
 
-      const subVideo: FetchedVideo = {
-        ...video,
-        title: `${video.title} (Part ${index + 1}/${windows.length})`,
-        duration: Math.max(1, window.end - window.start),
-        segments: window.segments,
-        chapters: chaptersForWindow(video.chapters, window.start, window.end),
-      };
+      const subVideo: FetchedVideo = plan[index].subVideo;
 
       const scrubbed = scrub(subVideo);
       if (!scrubbed.blocks.length) {

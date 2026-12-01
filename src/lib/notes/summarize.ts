@@ -1,8 +1,9 @@
 import { complete, isConfigured } from "../llm";
 import { extractiveKeyPoints } from "../llm/extractive";
 import { loadConfig } from "@/core/config/loader";
-import { runLocalStages, type LocalStagesResult } from "@/core/run-local";
+import { runLocalStages, runLocalStagesChunked, type LocalStagesResult } from "@/core/run-local";
 import { formatMasterpack, resetApiCallCount } from "@/core/api/inferbase-client";
+import { shouldChunk, combineProse, combineMasterpacks, type ProducedPart } from "@/core/long-video";
 import { masterpackToNotes } from "@/core/notes-adapter";
 import { detectLanguage } from "@/core/fetch/language-detect";
 import type { FetchedVideo } from "@/core/types";
@@ -614,16 +615,28 @@ export async function buildNotes(
   });
 
   const video = toFetchedVideo(segments, meta);
+  const chunked = shouldChunk(video, config);
 
-  let local: LocalStagesResult;
+  let local: LocalStagesResult | null = null;
+  let chunkedLocal: Awaited<ReturnType<typeof runLocalStagesChunked>> | null = null;
   try {
-    local = await runLocalStages({
-      video,
-      config,
-      depth,
-      targetLang,
-      onProgress: (step, fraction) => onProgress?.(step, Math.round(4 + fraction * 62)),
-    });
+    if (chunked) {
+      chunkedLocal = await runLocalStagesChunked({
+        video,
+        config,
+        depth,
+        targetLang,
+        onProgress: (step, fraction) => onProgress?.(step, Math.round(4 + fraction * 62)),
+      });
+    } else {
+      local = await runLocalStages({
+        video,
+        config,
+        depth,
+        targetLang,
+        onProgress: (step, fraction) => onProgress?.(step, Math.round(4 + fraction * 62)),
+      });
+    }
   } catch (error) {
     const reason = error instanceof Error ? error.message : "Local preparation failed.";
     return {
@@ -657,10 +670,11 @@ export async function buildNotes(
     };
   }
 
-  for (const note of local.notes) onProgress?.(note, 66);
+  const baseMasterpack = chunkedLocal ? chunkedLocal.masterpack : local!.masterpack;
+  for (const note of chunkedLocal?.notes ?? local?.notes ?? []) onProgress?.(note, 66);
 
   const buildLocalNotes = (): NotesDocument => {
-    const notes = masterpackToNotes(local.masterpack);
+    const notes = masterpackToNotes(baseMasterpack);
     const section = slidesSection(slides);
     if (section) notes.sections.push(section);
     return notes;
@@ -672,16 +686,41 @@ export async function buildNotes(
   }
 
   try {
+    if (chunkedLocal) {
+      const parts = chunkedLocal.parts;
+      resetApiCallCount(parts.length);
+      const produced: ProducedPart[] = [];
+      for (let i = 0; i < parts.length; i++) {
+        onProgress?.(`Formatting part ${i + 1}/${parts.length} (one API call each)`, Math.round(72 + (i / parts.length) * 24));
+        const result = await formatMasterpack({
+          config,
+          masterpack: parts[i].masterpack,
+          text: parts[i].text,
+          depth,
+          targetLang,
+          chunkIndex: i,
+        });
+        produced.push({ window: parts[i].window, masterpack: parts[i].masterpack, prose: result.prose });
+      }
+      onProgress?.("Laying out the document", 98);
+      const prose = combineProse(produced, video);
+      const combined = combineMasterpacks(produced, video, depth, targetLang);
+      const notes = masterpackToNotes(combined, prose);
+      const section = slidesSection(slides);
+      if (section) notes.sections.push(section);
+      return { notes, usedAi: true };
+    }
+
     onProgress?.("Formatting the masterpack (one API call)", 72);
     const result = await formatMasterpack({
       config,
-      masterpack: local.masterpack,
-      text: local.text,
+      masterpack: baseMasterpack,
+      text: local!.text,
       depth,
       targetLang,
     });
     onProgress?.("Laying out the document", 98);
-    const notes = masterpackToNotes(local.masterpack, result.prose);
+    const notes = masterpackToNotes(baseMasterpack, result.prose);
     const section = slidesSection(slides);
     if (section) notes.sections.push(section);
     return { notes, usedAi: true };

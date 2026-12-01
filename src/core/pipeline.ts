@@ -31,6 +31,7 @@ import {
 import { nextStage, resetFrom } from "./job/resume";
 import { parseVideoId } from "../lib/youtube/url";
 import { runChunkedPipeline } from "./chunked";
+import { shouldChunk } from "./long-video";
 
 export interface PipelineOptions {
   url: string;
@@ -256,10 +257,7 @@ export async function runPipeline(config: Config, options: PipelineOptions): Pro
           }
           tracker.set(1);
           await saveJobState(statePath, job);
-          const chunkable =
-            config.chunkMinutes > 0 &&
-            !options.allowLong &&
-            video.duration > config.maxVideoMinutes * 60;
+          const chunkable = shouldChunk(video, config, options.allowLong);
           if (chunkable) {
             log("Video exceeds the single-call length cap; switching to chunked processing.");
             return runChunkedPipeline({

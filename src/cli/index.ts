@@ -8,7 +8,13 @@ import type { Config } from "../core/config/defaults";
 import { runPipeline, type PipelineResult } from "../core/pipeline";
 import { ensureModel, MODEL_FILE, modelPath } from "../core/local-llm/model-loader";
 import { formatEta } from "../core/job/progress";
-import { summarizeCosts } from "../core/api/cost";
+import { summarizeCosts, estimateCost, formatUsd, PRICING } from "../core/api/cost";
+import { checkApiBudget } from "../core/api/budget-guard";
+import { estimateJob } from "../core/api/preflight-estimate";
+import { fetchVideo } from "../core/fetch";
+import { planChunks, shouldChunk } from "../core/long-video";
+import { DEPTHS } from "../core/types";
+import { formatTimestamp } from "../lib/youtube/url";
 
 const VERSION = "0.2.0";
 
@@ -247,6 +253,53 @@ async function runBatch(parsed: ReturnType<typeof parseArgs>): Promise<number> {
   return report.failed > 0 ? 1 : 0;
 }
 
+async function runEstimate(parsed: ReturnType<typeof parseArgs>): Promise<number> {
+  if (!parsed.url) throw new ArgsError("[CLI] --estimate-tokens needs a URL → run videonotes --estimate-tokens <youtube-url>.");
+
+  const config = loadConfig(envOverrides());
+  if (parsed.chunkMinutes !== undefined) config.chunkMinutes = parsed.chunkMinutes;
+  if (parsed.maxChunks !== undefined) config.maxChunks = parsed.maxChunks;
+
+  console.log("Fetching metadata and transcript to measure the video...");
+  const video = await fetchVideo(parsed.url, {
+    cookiesPath: parsed.cookies,
+    maxVideoMinutes: config.maxVideoMinutes,
+    allowLong: true,
+  });
+
+  const chunked = shouldChunk(video, config, parsed.allowLong);
+  const chunkMinutes = config.chunkMinutes > 0 ? config.chunkMinutes : 90;
+
+  if (!chunked) {
+    const tokens = Math.round((video.duration / 60) * 110) + 900;
+    const rows = (["brief", "standard", "deep"] as const).map((d) => {
+      const out = DEPTHS[d].apiTargetTokens;
+      return `  ${d.padEnd(8)} in ~${tokens.toLocaleString().padStart(7)}  out ~${out.toLocaleString().padStart(5)}  cost ${formatUsd(estimateCost(tokens, out))}`;
+    });
+    console.log(`\nVideo: ${formatTimestamp(video.duration)} — short enough for ONE API call.`);
+    console.log(rows.join("\n"));
+    return 0;
+  }
+
+  const plan = planChunks(video, config);
+  const estimate = estimateJob(video.duration, chunkMinutes, PRICING.inputPerMillion, PRICING.outputPerMillion);
+  const budget = checkApiBudget(plan.length, config.apiProvider);
+  const hours = (video.duration / 3600).toFixed(1);
+
+  console.log(
+    `\nThis video is ${hours} hours → ${plan.length} chunks (${chunkMinutes} min each).`,
+  );
+  console.log(`Estimated total input tokens:  ~${estimate.estimatedInputTokens.toLocaleString()}`);
+  console.log(`Estimated total output tokens: ~${estimate.estimatedOutputTokens.toLocaleString()}`);
+  console.log(`Estimated total cost:          ~${formatUsd(estimate.estimatedCostUsd)} (at current model rates)`);
+  console.log(`Provider: ${config.apiProvider}${budget.dailyLimit !== null ? ` (${budget.dailyLimit} requests/day limit)` : " (no daily cap)"}`);
+  console.log(
+    `Budget check: ${plan.length} calls / ${budget.dailyLimit ?? "∞"} → ${budget.safe ? "SAFE" : "OVER LIMIT"}`,
+  );
+  if (!budget.safe && budget.warning) console.log(`Warning: ${budget.warning}`);
+  return 0;
+}
+
 async function main(): Promise<number> {
   const parsed = parseArgs(process.argv.slice(2));
 
@@ -267,6 +320,9 @@ async function main(): Promise<number> {
   if (parsed.command === "costs") {
     console.log(summarizeCosts());
     return 0;
+  }
+  if (parsed.estimateTokens) {
+    return runEstimate(parsed);
   }
   if (parsed.batch) {
     return runBatch(parsed);

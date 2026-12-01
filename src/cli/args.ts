@@ -15,6 +15,7 @@ export interface ParsedArgs {
   json: boolean;
   allowLong: boolean;
   debugEntities: boolean;
+  estimateTokens: boolean;
   chunkMinutes?: number;
   maxChunks?: number;
   configAction?: "get" | "set" | "path" | "list";
@@ -42,6 +43,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     json: false,
     allowLong: false,
     debugEntities: false,
+    estimateTokens: false,
   };
 
   const positionals: string[] = [];
@@ -83,6 +85,10 @@ export function parseArgs(argv: string[]): ParsedArgs {
     }
     if (arg === "--debug-entities") {
       args.debugEntities = true;
+      continue;
+    }
+    if (arg === "--estimate-tokens") {
+      args.estimateTokens = true;
       continue;
     }
 
@@ -212,6 +218,7 @@ OPTIONS
   --chunk-minutes <n>  split videos longer than maxVideoMinutes into n-minute chunks (default 90; 0 disables)
   --max-chunks <n>  refuse videos that would need more than n chunks (default 60)
   --debug-entities  write debug/entities-<id>.json and debug/merges.txt
+  --estimate-tokens print the chunk count, token totals and cost for a URL, then exit
   --dry-run         stop after the masterpack; skip the API and the PDF
   --force           send the masterpack even if it is over the token limit
   --no-refine       skip the local LLM refinement step

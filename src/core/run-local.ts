@@ -6,6 +6,7 @@ import { readCache, writeCache } from "./embed/cache";
 import { buildOutline } from "./segment/outline-builder";
 import { buildMasterpack, masterpackToText } from "./emit/masterpack";
 import { resolveThreads } from "./config/cpu-guard";
+import { planChunks, runLocalChunk, combineMasterpacks, type ProducedPart } from "./long-video";
 
 export interface LocalStagesInput {
   video: FetchedVideo;
@@ -70,5 +71,57 @@ export async function runLocalStages(input: LocalStagesInput): Promise<LocalStag
     text: masterpackToText(masterpack),
     notes,
     embeddedCount: embedded.filter((block) => block.vector.length > 0).length,
+  };
+}
+
+export interface ChunkedLocalPart {
+  window: ProducedPart["window"];
+  masterpack: Masterpack;
+  text: string;
+}
+
+export interface ChunkedLocalStagesResult {
+  chunked: true;
+  parts: ChunkedLocalPart[];
+  masterpack: Masterpack;
+  text: string;
+  notes: string[];
+  embeddedCount: number;
+}
+
+export async function runLocalStagesChunked(input: LocalStagesInput): Promise<ChunkedLocalStagesResult> {
+  const { video, config, depth, targetLang } = input;
+  const notes: string[] = [];
+  const plan = planChunks(video, config);
+
+  const parts: ChunkedLocalPart[] = [];
+  for (let i = 0; i < plan.length; i++) {
+    const entry = plan[i];
+    input.onProgress?.(`Preparing part ${i + 1}/${plan.length} on this device`, (i + 0.5) / plan.length);
+    const chunk = await runLocalChunk(entry, {
+      video,
+      config,
+      depth,
+      targetLang,
+      useCache: input.useCache,
+    });
+    notes.push(...chunk.notes);
+    parts.push({ window: entry.window, masterpack: chunk.masterpack, text: chunk.text });
+  }
+
+  const combined = combineMasterpacks(
+    parts.map((part) => ({ window: part.window, masterpack: part.masterpack, prose: "" })),
+    video,
+    depth,
+    targetLang,
+  );
+
+  return {
+    chunked: true,
+    parts,
+    masterpack: combined,
+    text: masterpackToText(combined),
+    notes,
+    embeddedCount: parts.reduce((sum, part) => sum + part.masterpack.outline.length, 0),
   };
 }
