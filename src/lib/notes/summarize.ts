@@ -1,6 +1,7 @@
 import { complete, isConfigured } from "../llm";
 import { extractiveKeyPoints } from "../llm/extractive";
 import { loadConfig } from "@/core/config/loader";
+import { envKeyForProvider } from "@/core/config/provider-env";
 import { runLocalStages, runLocalStagesChunked, type LocalStagesResult } from "@/core/run-local";
 import { probeModels } from "@/lib/llm/health";
 import { formatMasterpack, resetApiCallCount } from "@/core/api/inferbase-client";
@@ -614,9 +615,12 @@ export async function buildNotes(
 
   const depth = mapDepth(options.depth);
   const targetLang = languageCode(options.language);
+  const provider = coreProvider(cfg);
+  const envKey = provider === "none" ? undefined : envKeyForProvider(provider);
+  const resolvedKey = cfg.apiKey?.trim() || envKey || null;
   const config = loadConfig({
-    apiKey: cfg.apiKey ?? null,
-    apiProvider: coreProvider(cfg),
+    apiKey: resolvedKey,
+    apiProvider: provider,
     apiBaseUrl: cfg.baseUrl ?? null,
     apiModel: cfg.model ?? null,
     apiFallbackModels: cfg.fallbackModels ?? [],
@@ -691,7 +695,8 @@ export async function buildNotes(
     return notes;
   };
 
-  if (!isConfigured(cfg) || coreProvider(cfg) === "none") {
+  const effectiveCfg: LlmConfig = resolvedKey && !cfg.apiKey ? { ...cfg, apiKey: resolvedKey } : cfg;
+  if (!isConfigured(effectiveCfg) || provider === "none") {
     onProgress?.("Building notes from the local masterpack", 100);
     return { notes: buildLocalNotes(), usedAi: false };
   }

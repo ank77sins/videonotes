@@ -90,9 +90,15 @@ it starts, and the app shows the same numbers next to the depth picker.
 | `groq` | `GROQ_API_KEY` |
 | `openrouter` | `OPENROUTER_API_KEY` |
 | `nvidia` | `NVIDIA_API_KEY` |
-| `gemini` | `GEMINI_API_KEY` |
+| `gemini` | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) |
 | `freellmapi` | `FREELLMAPI_API_KEY`, `FREELLMAPI_BASE_URL`, `FREELLMAPI_MODEL` |
 | `custom` | `CUSTOM_API_KEY`, `CUSTOM_BASE_URL`, `CUSTOM_MODEL` |
+
+The CLI reads `VIDEONOTES_PROVIDER` to pick a provider and auto-loads the
+matching key from the environment (`--provider nvidia` + `NVIDIA_API_KEY` works
+with no config file). The web app uses the provider selected in Settings and
+falls back to that provider's environment key when no key is pasted; a key
+pasted in the UI always takes precedence.
 
 If the primary provider fails, VideoNotes automatically falls back to the next
 provider in the chain (`freellmapi` → `inferbase` → local-only) when a key for it

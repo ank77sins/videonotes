@@ -16,28 +16,11 @@ import { planChunks, shouldChunk } from "../core/long-video";
 import { DEPTHS } from "../core/types";
 import { getDepthTier, formatDepthTable } from "../core/config/depth-tiers";
 import { formatTimestamp } from "../lib/youtube/url";
+import { envKeyForProvider } from "../core/config/provider-env";
 
 const VERSION = "0.2.0";
 
 const SECRET_KEYS = new Set(["apiKey"]);
-
-const PROVIDER_ENV_KEYS: Partial<Record<Config["apiProvider"], string[]>> = {
-  inferbase: ["INFERBASE_API_KEY"],
-  custom: ["CUSTOM_API_KEY"],
-  groq: ["GROQ_API_KEY"],
-  openrouter: ["OPENROUTER_API_KEY"],
-  nvidia: ["NVIDIA_API_KEY"],
-  gemini: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-  freellmapi: ["FREELLMAPI_API_KEY"],
-};
-
-function envKeyForProvider(provider: Config["apiProvider"]): string | undefined {
-  for (const name of PROVIDER_ENV_KEYS[provider] ?? []) {
-    const value = process.env[name]?.trim();
-    if (value) return value;
-  }
-  return undefined;
-}
 
 function envOverrides(): Partial<Config> {
   const overrides: Partial<Config> = {};
