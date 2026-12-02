@@ -124,9 +124,10 @@ export function StudyBriefWizard({
   useEffect(() => {
     if (bootstrapped.current) return;
     bootstrapped.current = true;
+    setLoadingQuestions(true);
     void (async () => {
       try {
-        const res = await fetch("/api/study/guess", {
+        const res = await fetch("/api/study/start", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -136,15 +137,21 @@ export function StudyBriefWizard({
             llm,
           }),
         });
-        const data = (await res.json()) as { ok?: boolean; subject?: string; category?: string };
+        const data = (await res.json()) as {
+          ok?: boolean;
+          subject?: string;
+          category?: string;
+          questions?: StudyQuestion[];
+        };
         const guessed = data.subject || video.meta.title;
         const guessedCategory = data.category || "general";
         setSubject(guessed);
         setCategory(guessedCategory);
-        await loadQuestions(guessed, guessedCategory);
+        if (data.questions?.length) setQuestions(data.questions);
       } catch {
         setSubject(video.meta.title);
-        await loadQuestions(video.meta.title, "general");
+      } finally {
+        setLoadingQuestions(false);
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -12,6 +12,7 @@ import {
   detectCategory,
   questionsForCategory,
   questionsForSubject,
+  questionsAreTrivia,
   questionsLookOffTopic,
 } from "../src/lib/study/question-bank";
 import { guessSubjectLocal, tidySubject } from "../src/lib/study/subject";
@@ -184,5 +185,34 @@ describe("off-topic question guard", () => {
       { id: "b", question: "Is this for AP Government?", options: ["Yes", "No"] },
     ];
     expect(questionsLookOffTopic(questions, usContext)).toBe(false);
+  });
+});
+
+describe("trivia question guard", () => {
+  test("flags comprehension questions about the lecture", () => {
+    const questions = [
+      { id: "a", question: "What is the origin of the word 'environment' as mentioned in the lecture?", options: ["Greek", "Latin"] },
+      { id: "b", question: "Which chapter is covered first in the book according to the lecture?", options: ["Ecosystems"] },
+      { id: "c", question: "What type of content does the lecture promise to provide?", options: ["Exam facts"] },
+    ];
+    expect(questionsAreTrivia(questions)).toBe(true);
+  });
+
+  test("allows questions about the reader's needs", () => {
+    const questions = [
+      { id: "a", question: "Which of these topics should the notes cover?", options: ["Ecosystems", "Energy transfer"] },
+      { id: "b", question: "Which exam are you preparing for?", options: ["SSC CGL", "UPSC"] },
+      { id: "c", question: "How detailed should the notes be?", options: ["Cheatsheet", "Detailed"] },
+    ];
+    expect(questionsAreTrivia(questions)).toBe(false);
+  });
+
+  test("off-topic guard also rejects trivia", () => {
+    const context = { subject: "Environmental Science", title: "Environment Lecture 1" };
+    const questions = [
+      { id: "a", question: "What is the origin of the word 'environment' as mentioned in the lecture?", options: ["Greek"] },
+      { id: "b", question: "Which chapter is covered first according to the lecture?", options: ["Ecosystems"] },
+    ];
+    expect(questionsLookOffTopic(questions, context)).toBe(true);
   });
 });

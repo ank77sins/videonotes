@@ -93,13 +93,14 @@ const CATEGORY_BANKS: Record<string, CategoryBank> = {
     keywords: [
       "science", "physics", "chemistry", "biology", "botany", "zoology", "anatomy",
       "cell", "atom", "reaction", "energy", "force", "disease", "organism",
+      "environment", "environmental", "ecology", "ecosystem", "climate change", "biodiversity",
       "विज्ञान", "भौतिकी", "रसायन", "जीव विज्ञान",
     ],
     questions: [
       {
         id: "science-branch",
-        question: "Which science branch?",
-        options: ["Physics", "Chemistry", "Biology", "Mixed science", "Other"],
+        question: "Which science branch should the notes cover?",
+        options: ["Physics", "Chemistry", "Biology", "Environmental science", "Mixed science", "Other"],
       },
       {
         id: "science-focus",
@@ -272,12 +273,41 @@ export interface QuestionContext {
 }
 
 /**
+ * Phrasings that turn a needs question into a comprehension quiz about the
+ * lecture ("what is the origin of the word…", "which chapter comes first…").
+ * We want the reader's requirements, not a memory test.
+ */
+const TRIVIA_MARKERS = [
+  "according to the lecture",
+  "as mentioned in the lecture",
+  "in the lecture",
+  "does the lecture",
+  "the lecture promise",
+  "the lecture cover",
+  "which chapter",
+  "what is the origin",
+  "what does the word",
+  "who said",
+  "in the video",
+  "according to the video",
+];
+
+/** True when a question is quizzing the viewer on lecture content. */
+export function questionsAreTrivia(questions: StudyQuestion[]): boolean {
+  return questions.some((question) => {
+    const text = question.question.toLowerCase();
+    return TRIVIA_MARKERS.some((marker) => text.includes(marker));
+  });
+}
+
+/**
  * Guards against generic, off-topic questions. The generated questions must
  * belong to the same course as the source; if they mention curriculum markers
  * that never appear in the subject/title/transcript, we treat the set as
  * off-topic and fall back to the static bank.
  */
 export function questionsLookOffTopic(questions: StudyQuestion[], context: QuestionContext): boolean {
+  if (questionsAreTrivia(questions)) return true;
   const source = [context.subject, context.title, context.channel, context.excerpt]
     .filter(Boolean)
     .join(" ")

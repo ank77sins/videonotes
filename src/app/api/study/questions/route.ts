@@ -53,12 +53,14 @@ function parseQuestions(raw: string): StudyQuestion[] {
 }
 
 const SYSTEM_PROMPT =
-  "You write short clarifying questions for ONE specific YouTube lecture, so its study notes can be tailored. " +
-  "Stay strictly inside the lecture's own course and country — never propose options from a different curriculum " +
-  "(for example, do not offer US civics options for an Indian polity lecture). " +
-  "Base the questions on the lecture title and transcript; make options concrete and specific to that material. " +
+  "You help a student tailor study notes for ONE YouTube lecture. Read the lecture title and transcript to learn " +
+  "what topics it actually covers, then ask the STUDENT about their needs — never quiz them on the lecture. " +
+  "Do NOT ask comprehension or trivia questions (no \"according to the lecture\", \"which chapter\", \"what is the origin of…\"). " +
+  "Ask instead: which of the covered topics they want notes on (list the lecture's real topic names as options), " +
+  "which exam or purpose the notes are for, and what depth or focus helps them most. " +
+  "Stay inside the lecture's own course and country — never propose a different curriculum. " +
   'Reply with STRICT JSON only: an array like [{"question":string,"options":string[],"placeholder"?:string}]. ' +
-  "Ask 3-5 questions. Each question has 2-6 short options, or an empty options array for free text. No prose.";
+  "Ask 3-4 questions. Each question has 2-6 short options, or an empty options array for free text. No prose.";
 
 export async function POST(req: Request) {
   let body: Body;
