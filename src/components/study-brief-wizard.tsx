@@ -100,7 +100,14 @@ export function StudyBriefWizard({
       const res = await fetch("/api/study/questions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ subject: nextSubject, category: nextCategory, llm }),
+        body: JSON.stringify({
+          subject: nextSubject,
+          category: nextCategory,
+          title: video.meta.title,
+          channel: video.meta.channel,
+          excerpt,
+          llm,
+        }),
       });
       const data = (await res.json()) as { ok?: boolean; questions?: StudyQuestion[]; category?: string };
       if (data.ok && data.questions?.length) {

@@ -24,6 +24,33 @@ const KNOWN_SUBJECTS: { pattern: RegExp; subject: string }[] = [
   { pattern: /ssc|upsc|bank|railway|exam/i, subject: "Competitive Exam Prep" },
 ];
 
+/** Small words that stay lowercase when tidying a subject name. */
+const MINOR_WORDS = new Set(["of", "and", "the", "in", "on", "for", "to", "a", "an"]);
+
+/**
+ * Tidies model output into a readable subject name: trims junk, collapses
+ * whitespace and title-cases words the model left in odd case ("indian Polity"
+ * → "Indian Polity"). Existing acronyms like UPSC are left untouched.
+ */
+export function tidySubject(raw: string): string {
+  const cleaned = raw
+    .replace(/\s+/g, " ")
+    .replace(/^["'`.]|["'`]$/g, "")
+    .trim()
+    .slice(0, 120);
+  if (!cleaned) return "";
+  const words = cleaned.split(" ");
+  return words
+    .map((word, index) => {
+      if (!word) return word;
+      if (word === word.toUpperCase() && word.length > 1) return word;
+      const lower = word.toLowerCase();
+      if (index > 0 && MINOR_WORDS.has(lower)) return lower;
+      return lower.charAt(0).toUpperCase() + lower.slice(1);
+    })
+    .join(" ");
+}
+
 /**
  * A cheap, offline subject guess from the video title/channel. Used as a
  * fallback when the AI guess is unavailable, and as the initial value the

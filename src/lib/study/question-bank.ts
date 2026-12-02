@@ -241,3 +241,53 @@ export function questionsForCategory(category: string): StudyQuestion[] {
 export function questionsForSubject(subject: string): StudyQuestion[] {
   return questionsForCategory(detectCategory(subject));
 }
+
+/**
+ * Curriculum markers that only make sense for a different course than the
+ * source. If the model drifts into a generic syllabus (e.g. US civics for an
+ * Indian polity video) these show up; we then fall back to the static bank.
+ */
+const FOREIGN_CURRICULUM_MARKERS = [
+  "united states",
+  "american politics",
+  "ap government",
+  "ap us government",
+  "ib politics",
+  "comparative politics",
+  "political theory",
+  "political economy",
+  "latin america",
+  "african politics",
+  "european union",
+  "us constitution",
+  "congress",
+  "senate",
+];
+
+export interface QuestionContext {
+  subject: string;
+  title?: string;
+  channel?: string;
+  excerpt?: string;
+}
+
+/**
+ * Guards against generic, off-topic questions. The generated questions must
+ * belong to the same course as the source; if they mention curriculum markers
+ * that never appear in the subject/title/transcript, we treat the set as
+ * off-topic and fall back to the static bank.
+ */
+export function questionsLookOffTopic(questions: StudyQuestion[], context: QuestionContext): boolean {
+  const source = [context.subject, context.title, context.channel, context.excerpt]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  let strikes = 0;
+  for (const question of questions) {
+    const text = `${question.question} ${question.options.join(" ")}`.toLowerCase();
+    for (const marker of FOREIGN_CURRICULUM_MARKERS) {
+      if (text.includes(marker) && !source.includes(marker)) strikes += 1;
+    }
+  }
+  return strikes >= 2;
+}

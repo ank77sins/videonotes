@@ -3,6 +3,7 @@ import { complete, isConfigured } from "@/lib/llm";
 import {
   detectCategory,
   questionsForCategory,
+  questionsLookOffTopic,
   type StudyQuestion,
 } from "@/lib/study/question-bank";
 import type { LlmConfig } from "@/lib/types";
@@ -13,6 +14,9 @@ export const dynamic = "force-dynamic";
 interface Body {
   subject?: string;
   category?: string;
+  title?: string;
+  channel?: string;
+  excerpt?: string;
   llm?: LlmConfig;
 }
 
@@ -48,6 +52,14 @@ function parseQuestions(raw: string): StudyQuestion[] {
   }
 }
 
+const SYSTEM_PROMPT =
+  "You write short clarifying questions for ONE specific YouTube lecture, so its study notes can be tailored. " +
+  "Stay strictly inside the lecture's own course and country — never propose options from a different curriculum " +
+  "(for example, do not offer US civics options for an Indian polity lecture). " +
+  "Base the questions on the lecture title and transcript; make options concrete and specific to that material. " +
+  'Reply with STRICT JSON only: an array like [{"question":string,"options":string[],"placeholder"?:string}]. ' +
+  "Ask 3-5 questions. Each question has 2-6 short options, or an empty options array for free text. No prose.";
+
 export async function POST(req: Request) {
   let body: Body;
   try {
@@ -60,8 +72,12 @@ export async function POST(req: Request) {
   if (!subject) {
     return NextResponse.json({ ok: false, error: "Add a subject first." }, { status: 400 });
   }
+  const title = body.title?.trim() ?? "";
+  const channel = body.channel?.trim() ?? "";
+  const excerpt = body.excerpt?.trim() ?? "";
   const category = body.category?.trim() || detectCategory(subject);
   const fallback = questionsForCategory(category);
+  const context = { subject, title, channel, excerpt };
 
   const llm = body.llm;
   if (llm && isConfigured(llm)) {
@@ -69,19 +85,25 @@ export async function POST(req: Request) {
       const reply = await complete(
         llm,
         [
+          { role: "system", content: SYSTEM_PROMPT },
           {
-            role: "system",
-            content:
-              "You help tailor study notes. Ask up to 5 short, specific questions that pin down what the reader needs for the given subject (scope, period, region, exam, focus). " +
-              'Reply with STRICT JSON only: an array like [{"question":string,"options":string[],"placeholder"?:string}]. ' +
-              "Each question must have 2-6 short options, or an empty options array for free text. No prose.",
+            role: "user",
+            content: [
+              `Subject: ${subject}`,
+              `Category: ${category}`,
+              title ? `Lecture title: ${title}` : "",
+              channel ? `Channel: ${channel}` : "",
+              excerpt ? `Transcript start: ${excerpt.slice(0, 1200)}` : "",
+              `Reference questions for this category (match this level of specificity, but adapt to the lecture):\n${JSON.stringify(fallback)}`,
+            ]
+              .filter(Boolean)
+              .join("\n"),
           },
-          { role: "user", content: `Subject: ${subject}\nCategory: ${category}` },
         ],
-        { temperature: 0.2, maxTokens: 400, timeoutMs: 20000 },
+        { temperature: 0.2, maxTokens: 450, timeoutMs: 20000 },
       );
       const questions = parseQuestions(reply);
-      if (questions.length) {
+      if (questions.length && !questionsLookOffTopic(questions, context)) {
         return NextResponse.json({ ok: true, questions, category, local: false });
       }
     } catch {

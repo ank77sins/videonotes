@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { complete, isConfigured } from "@/lib/llm";
 import { detectCategory } from "@/lib/study/question-bank";
-import { guessSubjectLocal } from "@/lib/study/subject";
+import { guessSubjectLocal, tidySubject } from "@/lib/study/subject";
 import type { LlmConfig } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -47,7 +47,9 @@ export async function POST(req: Request) {
           {
             role: "system",
             content:
-              "You name the academic subject of a YouTube lecture. Reply with the subject only, 2-6 words, no explanation.",
+              "You name the academic subject of a YouTube lecture. " +
+              "Use the conventional course name a student would recognise (for an Indian constitution lecture say \"Indian Polity\", not \"Political Science\"). " +
+              "Reply with the subject only, 2-6 words, no explanation.",
           },
           {
             role: "user",
@@ -56,7 +58,7 @@ export async function POST(req: Request) {
         ],
         { temperature: 0, maxTokens: 24, timeoutMs: 12000 },
       );
-      const subject = parseSubject(reply);
+      const subject = tidySubject(parseSubject(reply));
       if (subject) {
         return NextResponse.json({
           ok: true,

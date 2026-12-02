@@ -12,8 +12,9 @@ import {
   detectCategory,
   questionsForCategory,
   questionsForSubject,
+  questionsLookOffTopic,
 } from "../src/lib/study/question-bank";
-import { guessSubjectLocal } from "../src/lib/study/subject";
+import { guessSubjectLocal, tidySubject } from "../src/lib/study/subject";
 
 describe("study brief normalization", () => {
   test("coerces junk into a safe default brief", () => {
@@ -132,5 +133,56 @@ describe("local subject guess", () => {
 
   test("always returns a usable subject", () => {
     expect(guessSubjectLocal("").subject.length).toBeGreaterThan(0);
+  });
+});
+
+describe("subject tidying", () => {
+  test("fixes odd capitalisation from the model", () => {
+    expect(tidySubject("indian Polity")).toBe("Indian Polity");
+    expect(tidySubject("  modern indian history ")).toBe("Modern Indian History");
+  });
+
+  test("keeps acronyms intact", () => {
+    expect(tidySubject("UPSC polity")).toBe("UPSC Polity");
+  });
+});
+
+describe("off-topic question guard", () => {
+  const context = {
+    subject: "Indian Polity",
+    title: "Indian Polity Lecture 3 - Constitution",
+    channel: "Study IAS",
+    excerpt: "Today we discuss fundamental rights and the constitution of India.",
+  };
+
+  test("rejects a generic US political science questionnaire", () => {
+    const questions = [
+      { id: "a", question: "What specific topic in political science do you need notes on?", options: ["Political Theory", "Comparative Politics"] },
+      { id: "b", question: "What geographic region is most relevant?", options: ["United States", "Europe", "Latin America"] },
+      { id: "c", question: "What exam or course is this for?", options: ["AP Government", "IB Politics"] },
+    ];
+    expect(questionsLookOffTopic(questions, context)).toBe(true);
+  });
+
+  test("accepts questions anchored in the lecture", () => {
+    const questions = [
+      { id: "a", question: "Which part of the Indian constitution should the notes cover?", options: ["Fundamental rights", "Amendments"] },
+      { id: "b", question: "Which exam are you preparing for?", options: ["UPSC", "SSC"] },
+    ];
+    expect(questionsLookOffTopic(questions, context)).toBe(false);
+  });
+
+  test("keeps US markers when the lecture is actually about US civics", () => {
+    const usContext = {
+      subject: "US Government",
+      title: "AP Government: Congress and the Senate",
+      channel: "Civics Class",
+      excerpt: "We cover the United States Congress and Senate powers.",
+    };
+    const questions = [
+      { id: "a", question: "Which chamber should we focus on?", options: ["Congress", "Senate"] },
+      { id: "b", question: "Is this for AP Government?", options: ["Yes", "No"] },
+    ];
+    expect(questionsLookOffTopic(questions, usContext)).toBe(false);
   });
 });
