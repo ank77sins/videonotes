@@ -95,7 +95,7 @@ const config: Config = {
 const job = createJobState({
   videoId: video.videoId,
   url: video.url,
-  depth: "standard",
+  depth: "brief",
   targetLang: "en",
 });
 await saveJobState(statePath, job);
@@ -103,11 +103,11 @@ await saveJobState(statePath, job);
 const logs: string[] = [];
 const result = await runChunkedPipeline({
   config,
-  options: { url: video.url, depth: "standard", targetLang: "en", noRefine: true },
+  options: { url: video.url, depth: "brief", targetLang: "en", noRefine: true },
   job,
   statePath,
   jobDir: workDir,
-  depth: "standard",
+  depth: "brief",
   targetLang: "en",
   tracker: new ProgressTracker({}),
   log: (message) => {
