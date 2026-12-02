@@ -70,7 +70,12 @@ export const CODE_TO_LANGUAGE_LABEL: Record<string, string> = Object.entries(
   return acc;
 }, {});
 
-/** Languages our local detector can identify with reasonable confidence. */
+/**
+ * Languages our local detector can identify with reasonable confidence.
+ * Keep this in sync with `detectLanguageWithConfidence`: it only recognises
+ * these scripts/word sets, so anything else would be misread as English and
+ * trigger a false mismatch/retry loop.
+ */
 export const DETECTABLE_LANGUAGES = new Set([
   "en",
   "hi",
@@ -84,12 +89,6 @@ export const DETECTABLE_LANGUAGES = new Set([
   "fr",
   "de",
   "pt",
-  "it",
-  "nl",
-  "tr",
-  "pl",
-  "vi",
-  "id",
 ]);
 
 const LABEL_OVERRIDES: Record<string, string> = {
@@ -109,8 +108,9 @@ export function resolveTargetLanguage(input: string | undefined | null): Resolve
     return { code, label: LABEL_OVERRIDES[code] ?? titleCase(lower), recognized: true };
   }
 
-  if (/^[a-z]{2,3}$/i.test(lower)) {
-    const code = lower.split("-")[0];
+  const codeMatch = lower.match(/^([a-z]{2,3})(?:-[a-z0-9]{2,})?$/);
+  if (codeMatch) {
+    const code = codeMatch[1];
     const label = LABEL_OVERRIDES[code] ?? CODE_TO_LANGUAGE_LABEL[code] ?? code.toUpperCase();
     return { code, label, recognized: Boolean(CODE_TO_LANGUAGE_LABEL[code]) };
   }

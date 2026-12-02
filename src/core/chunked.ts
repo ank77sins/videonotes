@@ -233,6 +233,8 @@ export async function runChunkedPipeline(input: ChunkedPipelineInput): Promise<P
         let outputTokens = 0;
         let costUsd = 0;
         let apiCallMade = false;
+        let chunkApiCalls = 0;
+        let translationRetried = false;
 
         if (skipApi) {
           prose = `# ${leaf.masterpack.title}\n\n(${leafLabel}: API skipped in --dry-run.)\n`;
@@ -254,12 +256,14 @@ export async function runChunkedPipeline(input: ChunkedPipelineInput): Promise<P
           outputTokens = result.outputTokens;
           costUsd = result.costUsd;
           apiCallMade = true;
-          apiCallsMade++;
+          chunkApiCalls = result.apiCalls;
+          translationRetried = result.translationRetried;
+          apiCallsMade += result.apiCalls;
           if (result.languageMismatch) languageMismatch = true;
           totalInputTokens += result.tokens;
           totalCost += result.costUsd;
           log(
-            `${leafLabel}: API ok, ${result.tokens.toLocaleString()} in / ${result.outputTokens.toLocaleString()} out, ~${formatUsd(result.costUsd)}.`,
+            `${leafLabel}: API ok${translationRetried ? " (+1 translation retry)" : ""}, ${result.tokens.toLocaleString()} in / ${result.outputTokens.toLocaleString()} out, ~${formatUsd(result.costUsd)}.`,
           );
         }
 
@@ -275,7 +279,8 @@ export async function runChunkedPipeline(input: ChunkedPipelineInput): Promise<P
           inputTokens,
           outputTokens,
           apiCallMade,
-          apiCalls: apiCallMade ? 1 : 0,
+          apiCalls: apiCallMade ? chunkApiCalls : 0,
+          translationRetried,
         });
         produced.push({ window: leaf.window, prose, masterpack: leaf.masterpack });
 
@@ -301,10 +306,14 @@ export async function runChunkedPipeline(input: ChunkedPipelineInput): Promise<P
   if (chunkStates.length < 1) {
     throw new Error("[CHUNK] Assertion failed: the chunker produced no chunks → this is a bug, please report it.");
   }
-  if (!skipApi && apiCallsMade !== chunkStates.length) {
-    throw new Error(
-      `[CHUNK] Assertion failed: ${apiCallsMade} API calls for ${chunkStates.length} chunks — every chunk must make exactly one call.`,
-    );
+  if (!skipApi) {
+    const expectedCalls = chunkStates.reduce((sum, chunk) => sum + (chunk.apiCalls ?? 0), 0);
+    const retries = chunkStates.filter((chunk) => chunk.translationRetried).length;
+    if (apiCallsMade !== expectedCalls || expectedCalls < chunkStates.length) {
+      throw new Error(
+        `[CHUNK] Assertion failed: ${apiCallsMade} API calls for ${chunkStates.length} chunks (expected ${expectedCalls}, ${retries} translation retr${retries === 1 ? "y" : "ies"}) — every chunk must make exactly one call, plus at most one translation retry.`,
+      );
+    }
   }
 
   const tokenTable = chunkStates

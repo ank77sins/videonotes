@@ -151,9 +151,9 @@ check(
   `${maxObserved} tokens`,
 );
 check(
-  "every chunk recorded exactly one API call",
-  chunks.every((chunk) => chunk.apiCallMade === true && chunk.apiCalls === 1),
-  `${chunks.filter((chunk) => chunk.apiCallMade).length}/${chunks.length}`,
+  "every chunk recorded one API call (plus at most one translation retry)",
+  chunks.every((chunk) => chunk.apiCallMade === true && (chunk.apiCalls === 1 || (chunk.apiCalls === 2 && chunk.translationRetried === true))),
+  `${chunks.filter((chunk) => chunk.apiCallMade).length}/${chunks.length} chunks, ${chunks.reduce((n, chunk) => n + (chunk.translationRetried ? 1 : 0), 0)} retries`,
 );
 check(
   "per-chunk masterpack stays under the 14000 hard cap",

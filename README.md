@@ -161,8 +161,16 @@ The target language is enforced at three levels:
 - the API prompt always states the target language explicitly,
 - the local refiner re-checks the language of what it produced and retries once
   with a strict "translate every sentence" prompt,
-- the API response is language-detected afterwards; a mismatch is reported in the
-  job state, on the console, and as a note on the PDF cover.
+- the API response is language-detected afterwards. If it does not match the
+  target, the model is **re-asked once** to translate the whole answer (the extra
+  call is counted in the chunk's token/cost totals). A mismatch that survives the
+  retry is reported in the job state, on the console, and as a note on the PDF
+  cover.
+
+Language names are resolved from a map of 40+ languages (`Italian`, `Turkish`,
+`Vietnamese`, …) and ISO codes/regions (`it`, `zh-CN`) pass through. A name that
+is not in the map is sent to the model verbatim instead of silently falling back
+to English, so an unusual target still gets translated rather than ignored.
 
 Use `--source-lang hi` (or set `sourceLangFallback`) when the automatic
 detection guesses wrong.
@@ -187,8 +195,10 @@ into ~`chunkMinutes` windows (default 90):
   `masterpack.json` and `notes.pdf` with a single cover and contents page.
 - `--resume` skips chunks that already finished, so an interrupted 30-hour run
   picks up where it stopped.
-- The chunk count is capped by `maxChunks` (default 60 → up to ~90 hours at
-  90-minute chunks). Raise `--chunk-minutes` or `--max-chunks` for longer inputs.
+- The chunk count is capped by `maxChunks` (default 60). If a video would exceed
+  the cap, the web app automatically widens the chunk window (and tells you) so
+  very long inputs still run instead of failing; the CLI can also raise
+  `--chunk-minutes` / `--max-chunks` explicitly.
 - Every chunk records its own input/output token count and whether it made an
   API call, and the run prints a per-chunk token breakdown.
 

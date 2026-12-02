@@ -224,7 +224,9 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
   const maxTokens = Math.min(8000, Math.max(1200, Math.round(masterpack.compression.estimatedTokens * 0.9)));
   const retries = options.retries ?? 3;
   const chunkIndex = options.chunkIndex ?? 0;
-  const apiCalls = registerApiCall(`${masterpack.videoId}:${depth}:chunk:${chunkIndex}`);
+  // registerApiCall enforces the per-unit and per-job cap; its return value is
+  // the running job total, so count this chunk's own calls separately.
+  registerApiCall(`${masterpack.videoId}:${depth}:chunk:${chunkIndex}`);
   const outputTokens = maxTokens;
   const costUsd = estimateCost(requestTokens, outputTokens);
   const targetBase = targetCode ?? "und";
@@ -255,35 +257,47 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
         let { wrong: languageMismatch, lang: detectedLang } = isWrongLanguage(prose);
         let translationRetried = false;
         let extraCalls = 0;
+        let retryInputTokens = 0;
+        let retryOutputTokens = 0;
+        let retryCostUsd = 0;
 
         if (languageMismatch && options.enforceTranslation !== false) {
-          options.onLog?.(
-            `[API] Output looks like "${detectedLang}" but the target is "${targetLabel}" — re-asking the model to translate.`,
-          );
-          try {
-            const retryMessages = [
-              ...messages,
-              { role: "assistant" as const, content: prose.slice(0, 4000) },
-              {
-                role: "user" as const,
-                content:
-                  `Your previous answer was not fully in ${targetLabel}. Rewrite the ENTIRE notes in ${targetLabel}. ` +
-                  `Translate every sentence; do not transliterate. Keep the same structure and timestamps.`,
-              },
-            ];
-            const retried = await complete(llm, retryMessages, { temperature: 0.1, maxTokens });
-            extraCalls = 1;
-            translationRetried = true;
-            if (retried.trim()) {
-              finalProse = retried;
-              const second = isWrongLanguage(retried);
-              languageMismatch = second.wrong;
-              detectedLang = second.lang;
-            }
-          } catch (retryError) {
+          const excerpt = prose.slice(0, 4000);
+          const instruction =
+            `Your previous answer was not fully in ${targetLabel}. Rewrite the ENTIRE notes in ${targetLabel}. ` +
+            `Translate every sentence; do not transliterate. Keep the same structure and timestamps.`;
+          const retryTokens = requestTokens + countTokens(excerpt) + countTokens(instruction);
+          if (retryTokens > MAX_INPUT_TOKENS_PER_CALL) {
             options.onLog?.(
-              `[API] Translation retry failed (${retryError instanceof Error ? retryError.message.slice(0, 120) : "error"}); keeping the first answer.`,
+              `[API] Output looks like "${detectedLang}" but the target is "${targetLabel}"; the translation retry would need ~${retryTokens} tokens (over the ${MAX_INPUT_TOKENS_PER_CALL} cap), so it was skipped. The notes may not be fully translated.`,
             );
+          } else {
+            options.onLog?.(
+              `[API] Output looks like "${detectedLang}" but the target is "${targetLabel}" — re-asking the model to translate.`,
+            );
+            try {
+              const retryMessages = [
+                ...messages,
+                { role: "assistant" as const, content: excerpt },
+                { role: "user" as const, content: instruction },
+              ];
+              const retried = await complete(llm, retryMessages, { temperature: 0.1, maxTokens });
+              extraCalls = 1;
+              translationRetried = true;
+              retryInputTokens = retryTokens;
+              retryOutputTokens = outputTokens;
+              retryCostUsd = estimateCost(retryInputTokens, retryOutputTokens);
+              if (retried.trim()) {
+                finalProse = retried;
+                const second = isWrongLanguage(retried);
+                languageMismatch = second.wrong;
+                detectedLang = second.lang;
+              }
+            } catch (retryError) {
+              options.onLog?.(
+                `[API] Translation retry failed (${retryError instanceof Error ? retryError.message.slice(0, 120) : "error"}); keeping the first answer.`,
+              );
+            }
           }
         }
 
@@ -293,6 +307,9 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
           );
         }
 
+        const totalCostUsd = costUsd + retryCostUsd;
+        const totalOutputTokens = outputTokens + retryOutputTokens;
+
         const result: FormatResult = {
           prose: finalProse,
           tokens: requestTokens,
@@ -301,8 +318,8 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
           preflight,
           attempts,
           outputTokens,
-          costUsd,
-          apiCalls: apiCalls + extraCalls,
+          costUsd: totalCostUsd,
+          apiCalls: 1 + extraCalls,
           detectedLang,
           languageMismatch,
           translationRetried,
@@ -312,9 +329,9 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
           at: new Date().toISOString(),
           videoId: masterpack.videoId,
           depth,
-          inputTokens: requestTokens,
-          outputTokens,
-          costUsd,
+          inputTokens: requestTokens + retryInputTokens,
+          outputTokens: totalOutputTokens,
+          costUsd: totalCostUsd,
           provider: llm.provider,
           model: llm.model ?? "default",
         });

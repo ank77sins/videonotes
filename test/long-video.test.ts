@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { shouldChunk, planChunks, combineMasterpacks, combineProse } from "../src/core/long-video";
+import { shouldChunk, planChunks, autoScaleChunkMinutes, combineMasterpacks, combineProse } from "../src/core/long-video";
 import { DEFAULT_CONFIG } from "../src/core/config/defaults";
 import type { FetchedVideo, Masterpack } from "../src/core/types";
 
@@ -42,6 +42,25 @@ describe("shouldChunk", () => {
 
   test("chunkMinutes 0 disables chunking", () => {
     expect(shouldChunk(makeVideo(36 * 3600), { ...DEFAULT_CONFIG, chunkMinutes: 0 })).toBe(false);
+  });
+});
+
+describe("autoScaleChunkMinutes", () => {
+  test("leaves a 36 hour video at the default chunk length", () => {
+    expect(autoScaleChunkMinutes(36 * 3600, 90, 60)).toBe(90);
+  });
+
+  test("widens chunks for a video that would exceed maxChunks", () => {
+    // 200h at 90 min would need 134 chunks, over the 60 cap.
+    const minutes = autoScaleChunkMinutes(200 * 3600, 90, 60);
+    expect(minutes).toBeGreaterThan(90);
+    expect(Math.ceil((200 * 3600) / (minutes * 60))).toBeLessThanOrEqual(60);
+  });
+
+  test("does nothing when chunking is disabled or inputs are empty", () => {
+    expect(autoScaleChunkMinutes(200 * 3600, 0, 60)).toBe(0);
+    expect(autoScaleChunkMinutes(0, 90, 60)).toBe(90);
+    expect(autoScaleChunkMinutes(200 * 3600, 90, 0)).toBe(90);
   });
 });
 

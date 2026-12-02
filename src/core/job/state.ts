@@ -44,6 +44,7 @@ export interface ChunkState {
   outputTokens?: number;
   apiCallMade?: boolean;
   apiCalls?: number;
+  translationRetried?: boolean;
   error?: string;
 }
 
