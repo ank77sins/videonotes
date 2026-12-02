@@ -200,7 +200,7 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
   const { chain, skipped } = candidateChain(config);
   if (!chain.length) {
     throw new ApiCallError(
-      "[API] No cloud API key: the one formatting call needs a key → run `videonotes config set apiKey <key>` or set INFERBASE_API_KEY / FREELLMAPI_API_KEY.",
+      "[API] No cloud API key: the one formatting call needs a key → run `videonotes config set apiKey <key>` or set INFERBASE_API_KEY, NVIDIA_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, GEMINI_API_KEY, or FREELLMAPI_API_KEY.",
     );
   }
   if (skipped.length) {

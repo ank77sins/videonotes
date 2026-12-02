@@ -21,6 +21,24 @@ const VERSION = "0.2.0";
 
 const SECRET_KEYS = new Set(["apiKey"]);
 
+const PROVIDER_ENV_KEYS: Partial<Record<Config["apiProvider"], string[]>> = {
+  inferbase: ["INFERBASE_API_KEY"],
+  custom: ["CUSTOM_API_KEY"],
+  groq: ["GROQ_API_KEY"],
+  openrouter: ["OPENROUTER_API_KEY"],
+  nvidia: ["NVIDIA_API_KEY"],
+  gemini: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+  freellmapi: ["FREELLMAPI_API_KEY"],
+};
+
+function envKeyForProvider(provider: Config["apiProvider"]): string | undefined {
+  for (const name of PROVIDER_ENV_KEYS[provider] ?? []) {
+    const value = process.env[name]?.trim();
+    if (value) return value;
+  }
+  return undefined;
+}
+
 function envOverrides(): Partial<Config> {
   const overrides: Partial<Config> = {};
   if (process.env.INFERBASE_API_KEY) overrides.apiKey = process.env.INFERBASE_API_KEY;
@@ -31,6 +49,8 @@ function envOverrides(): Partial<Config> {
     const provider = process.env.VIDEONOTES_PROVIDER.toLowerCase();
     if (["inferbase", "custom", "groq", "openrouter", "nvidia", "gemini", "freellmapi", "none"].includes(provider)) {
       overrides.apiProvider = provider as Config["apiProvider"];
+      const key = envKeyForProvider(provider as Config["apiProvider"]);
+      if (key) overrides.apiKey = key;
     }
   }
   if (process.env.VIDEONOTES_ENRICHMENT_PASSES) {
@@ -148,11 +168,15 @@ async function runJob(parsed: ReturnType<typeof parseArgs>): Promise<number> {
       throw new ArgsError(`[CLI] Unknown provider "${parsed.provider}" → use one of: ${allowed.join(", ")}.`);
     }
     config.apiProvider = provider as Config["apiProvider"];
+    const providerKey = envKeyForProvider(config.apiProvider);
+    if (providerKey) config.apiKey = providerKey;
     if (provider === "freellmapi") {
-      config.apiKey = process.env.FREELLLMAPI_API_KEY?.trim() || config.apiKey;
-      config.apiBaseUrl = process.env.FREELLLMAPI_BASE_URL || config.apiBaseUrl;
-      config.apiModel = process.env.FREELLLMAPI_MODEL || config.apiModel;
+      config.apiBaseUrl = process.env.FREELLMAPI_BASE_URL || config.apiBaseUrl;
+      config.apiModel = process.env.FREELLMAPI_MODEL || config.apiModel;
     }
+  }
+  if (!config.apiKey && config.apiProvider !== "none") {
+    config.apiKey = envKeyForProvider(config.apiProvider) ?? null;
   }
   const isTty = process.stdout.isTTY;
 
