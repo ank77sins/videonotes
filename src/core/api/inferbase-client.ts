@@ -7,6 +7,7 @@ import { preflightTokens, type PreflightResult } from "./token-preflight";
 import { countTokens } from "../tokens";
 import { estimateCost, recordCost } from "./cost";
 import { buildMasterPrompt } from "../prompts/master-prompt";
+import { REVIEW_PROMPT } from "../notes/review";
 import { cleanProseMarkdown } from "../notes/prose-cleaner";
 import { getDepthTier } from "../config/depth-tiers";
 import { detectLanguageWithConfidence, normalizeLang } from "../fetch/language-detect";
@@ -397,4 +398,127 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
   throw new ApiCallError(
     `[API] Formatting failed on every provider (${lastError.slice(0, 160)}) → check your API key, model name and network, then re-run with --resume.`,
   );
+}
+
+export interface ReviewChunkOptions {
+  config: Config;
+  /** The markdown part to review. */
+  text: string;
+  videoId: string;
+  chunkIndex: number;
+  title: string;
+  targetLang: string;
+  depth: string;
+  retries?: number;
+  onRetry?: (attempt: number, waitMs: number, reason: string) => void;
+  onLog?: (message: string) => void;
+}
+
+export interface ReviewChunkResult {
+  text: string;
+  tokens: number;
+  outputTokens: number;
+  costUsd: number;
+  apiCalls: number;
+  model: string;
+  provider: string;
+}
+
+/**
+ * Runs one review chunk through the model. Kept separate from
+ * formatMasterpack so the review stage has its own call accounting and cap.
+ */
+export async function reviewChunk(options: ReviewChunkOptions): Promise<ReviewChunkResult> {
+  const { config, text, targetLang, depth, title } = options;
+
+  const system = [
+    REVIEW_PROMPT,
+    `DOCUMENT LANGUAGE: keep the notes in ${targetLang}. Do not translate them.`,
+    `DEPTH: ${depth}. Do not expand the document beyond this depth except for exam tips.`,
+    `DOCUMENT TITLE: ${title}`,
+  ].join("\n");
+
+  const systemTokens = countTokens(system);
+  const textTokens = countTokens(text);
+  const requestTokens = systemTokens + textTokens;
+  if (requestTokens > MAX_INPUT_TOKENS_PER_CALL) {
+    throw new TokenBudgetError(
+      `[REVIEW] Review part exceeds the token budget: ${requestTokens} tokens > ${MAX_INPUT_TOKENS_PER_CALL}. ` +
+        `This means review chunking failed.`,
+      {
+        tokens: textTokens,
+        warnAt: MAX_INPUT_TOKENS_PER_CALL,
+        failAt: MAX_INPUT_TOKENS_PER_CALL,
+        warned: true,
+        blocked: true,
+        message: `Review part is ${requestTokens} tokens.`,
+      },
+    );
+  }
+
+  const { chain, skipped } = candidateChain(config);
+  if (!chain.length) {
+    throw new ApiCallError("[API] No cloud API key available for the review pass.");
+  }
+  if (skipped.length) {
+    options.onLog?.(`[REVIEW] Provider fallback skipped (no key): ${skipped.join(", ")}`);
+  }
+
+  const messages = [
+    { role: "system" as const, content: system },
+    { role: "user" as const, content: text },
+  ];
+  const maxTokens = Math.min(8000, Math.max(1500, Math.round(textTokens * 1.1)));
+  const retries = options.retries ?? 2;
+  const outputTokens = maxTokens;
+  const costUsd = estimateCost(requestTokens, outputTokens);
+
+  registerApiCall(`${options.videoId}:review:${options.chunkIndex}`);
+
+  let lastError = "";
+  for (let ci = 0; ci < chain.length; ci++) {
+    const llm = chain[ci];
+    if (ci > 0) {
+      options.onLog?.(
+        `[REVIEW] Primary provider failed (${lastError.slice(0, 120)}); falling back to ${llm.provider}.`,
+      );
+    }
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        const prose = await complete(llm, messages, { temperature: 0.15, maxTokens });
+        if (!prose.trim()) throw new ApiCallError("[REVIEW] The model returned an empty response.");
+
+        recordCost({
+          at: new Date().toISOString(),
+          videoId: options.videoId,
+          depth: `${depth}-review`,
+          inputTokens: requestTokens,
+          outputTokens,
+          costUsd,
+          provider: llm.provider,
+          model: llm.model ?? "default",
+        });
+
+        return {
+          text: prose,
+          tokens: requestTokens,
+          outputTokens,
+          costUsd,
+          apiCalls: 1,
+          model: llm.model ?? "default",
+          provider: llm.provider,
+        };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        lastError = message;
+        const canRetry = attempt < retries && RETRYABLE.test(message);
+        if (!canRetry) break;
+        const waitMs = 2000 * Math.pow(2, attempt);
+        options.onRetry?.(attempt + 1, waitMs, message.slice(0, 120));
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+      }
+    }
+  }
+
+  throw new ApiCallError(`[REVIEW] Review failed on every provider (${lastError.slice(0, 160)}).`);
 }

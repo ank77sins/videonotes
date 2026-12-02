@@ -222,6 +222,20 @@ export function PdfOptionsForm({
                     <span className="block text-xs text-muted-foreground">Remove intros, outros, and sponsor segments.</span>
                 </span>
             </label>
+            <label className="flex items-start gap-3 rounded-lg border border-primary/40 bg-primary/5 p-3 cursor-pointer sm:col-span-2">
+                <Checkbox
+                  checked={options.deepReview}
+                  onCheckedChange={(v) => set("deepReview", v === true)}
+                />
+                <span className="space-y-1">
+                    <span className="block text-sm font-medium">🔎 Deep review &amp; fact-check (recommended)</span>
+                    <span className="block text-xs text-muted-foreground">
+                      After the notes are written, they are re-read chunk by chunk: spelling and facts are
+                      corrected, gaps filled, and a few <span className="font-medium">★ exam tips</span> are added.
+                      Adds a small number of extra AI calls.
+                    </span>
+                </span>
+            </label>
         </div>
 
         <div className={fieldClass}>

@@ -16,12 +16,18 @@ import { registerFonts, type RegisteredFonts } from "./fonts";
 import { writeText } from "./text";
 
 const COLORS = {
-  ink: "#0f172a",
-  body: "#1e293b",
-  muted: "#64748b",
-  faint: "#94a3b8",
-  accent: "#4338ca",
+  ink: "#0b1220",
+  body: "#1f2937",
+  muted: "#5b6b82",
+  faint: "#93a2b8",
+  accent: "#4f46e5",
+  accentDeep: "#3730a3",
   accentSoft: "#eef2ff",
+  teal: "#0d9488",
+  tealSoft: "#ecfdf5",
+  amber: "#b45309",
+  amberSoft: "#fffbeb",
+  amberBorder: "#f59e0b",
   rule: "#e2e8f0",
   panel: "#f8fafc",
   white: "#ffffff",
@@ -127,54 +133,95 @@ function cover(doc: PDFKit.PDFDocument, fonts: RegisteredFonts, input: RenderInp
   const title = options.coverTitle?.trim() || notes.title || meta.title;
 
   doc.rect(0, 0, w, h).fill(COLORS.white);
-  doc.rect(0, 0, w, 10).fill(COLORS.accent);
-  doc.rect(PAGE.margin, 92, 46, 4).fill(COLORS.accent);
+
+  // Layered accent band: indigo base with a teal ribbon and a soft fade strip.
+  doc.rect(0, 0, w, 176).fill(COLORS.accentDeep);
+  doc.rect(0, 176, w, 6).fill(COLORS.teal);
+  doc.rect(0, 176, w * 0.42, 6).fill(COLORS.amberBorder);
 
   writeText(doc, fonts, "STUDY NOTES", {
     x: PAGE.margin,
-    y: 112,
+    y: 44,
     width: CONTENT_WIDTH,
     size: 9,
     bold: true,
-    color: COLORS.accent,
+    color: "#c7d2fe",
   });
 
   writeText(doc, fonts, title, {
     x: PAGE.margin,
-    y: 140,
+    y: 68,
     width: CONTENT_WIDTH,
-    size: 28,
+    size: 27,
     bold: true,
-    color: COLORS.ink,
+    color: COLORS.white,
     lineGap: 5,
   });
 
-  doc.y = Math.min(doc.y + 10, h - 420);
-
-  writeText(doc, fonts, meta.channel, {
+  writeText(doc, fonts, `${meta.channel}  ·  ${formatTimestamp(meta.durationSeconds ?? 0)}`, {
     x: PAGE.margin,
+    y: 150,
     width: CONTENT_WIDTH,
-    size: 12,
-    color: COLORS.muted,
+    size: 10,
+    color: "#c7d2fe",
   });
+
+  let y = 214;
+
+  // Metadata chips: Subject / Level / Language.
+  const chips: string[] = [];
+  if (options.subject?.trim()) chips.push(options.subject.trim());
+  if (options.level?.trim()) chips.push(options.level.trim());
+  if (options.language?.trim()) chips.push(options.language.trim());
+
+  let chipX = PAGE.margin;
+  const chipH = 22;
+  for (const label of chips) {
+    doc.font(fonts.bodyBold).fontSize(8.5);
+    const chipW = doc.widthOfString(label.toUpperCase()) + 22;
+    if (chipX + chipW > PAGE.margin + CONTENT_WIDTH) break;
+    doc.save();
+    doc.roundedRect(chipX, y, chipW, chipH, 11).fill(COLORS.accentSoft);
+    doc.restore();
+    writeText(doc, fonts, label.toUpperCase(), {
+      x: chipX + 11,
+      y: y + 6,
+      width: chipW - 18,
+      size: 8,
+      bold: true,
+      color: COLORS.accentDeep,
+    });
+    chipX += chipW + 8;
+  }
+  y += chipH + 26;
 
   const facts: [string, string][] = [];
   if (meta.durationSeconds) facts.push(["Duration", formatTimestamp(meta.durationSeconds)]);
   if (notes.sections.length) facts.push(["Sections", String(notes.sections.length)]);
-  if (options.subject?.trim()) facts.push(["Subject", options.subject.trim()]);
-  if (options.level?.trim()) facts.push(["Level", options.level.trim()]);
   if (options.audience?.trim() && !/^SUBJECT:/i.test(options.audience)) {
     facts.push(["Audience", options.audience]);
   }
   facts.push(["Language", options.language]);
-  facts.push(["Source", input.usedAi ? "AI-structured from the transcript" : "Offline extractive"]);
+  facts.push([
+    "Source",
+    input.usedAi
+      ? notes.reviewed
+        ? "AI-structured, reviewed & fact-checked"
+        : "AI-structured from the transcript"
+      : "Offline extractive",
+  ]);
 
-  let y = doc.y + 34;
-  rule(doc, y);
-  y += 22;
+  // Summary panel.
+  const panelHeight = facts.length * 22 + 26;
+  doc.save();
+  doc.roundedRect(PAGE.margin, y, CONTENT_WIDTH, panelHeight, 10).fill(COLORS.panel);
+  doc.restore();
+  doc.rect(PAGE.margin, y + 12, 4, panelHeight - 24).fill(COLORS.teal);
+
+  y += 15;
   for (const [label, value] of facts) {
     writeText(doc, fonts, label.toUpperCase(), {
-      x: PAGE.margin,
+      x: PAGE.margin + 18,
       y,
       width: 110,
       size: 8,
@@ -182,15 +229,29 @@ function cover(doc: PDFKit.PDFDocument, fonts: RegisteredFonts, input: RenderInp
       color: COLORS.faint,
     });
     writeText(doc, fonts, value, {
-      x: PAGE.margin + 120,
+      x: PAGE.margin + 132,
       y: y - 2,
-      width: CONTENT_WIDTH - 120,
+      width: CONTENT_WIDTH - 148,
       size: 10,
       color: COLORS.body,
     });
     y += 22;
   }
-  rule(doc, y);
+
+  if (notes.reviewed) {
+    y += 8;
+    doc.save();
+    doc.roundedRect(PAGE.margin, y, 132, 24, 12).fill(COLORS.tealSoft);
+    doc.restore();
+    writeText(doc, fonts, "✓ REVIEWED & CHECKED", {
+      x: PAGE.margin + 12,
+      y: y + 7,
+      width: 120,
+      size: 8,
+      bold: true,
+      color: COLORS.teal,
+    });
+  }
 
   if (options.author?.trim()) {
     writeText(doc, fonts, `Prepared by ${options.author}`, {
@@ -230,6 +291,15 @@ function cover(doc: PDFKit.PDFDocument, fonts: RegisteredFonts, input: RenderInp
         lineGap: 2,
       },
     );
+  } else if (input.notes.reviewWarning) {
+    writeText(doc, fonts, `Note: ${input.notes.reviewWarning.slice(0, 160)}`, {
+      x: PAGE.margin,
+      y: h - 62,
+      width: CONTENT_WIDTH,
+      size: 8,
+      color: COLORS.amber,
+      lineGap: 2,
+    });
   } else if (input.notes.languageWarning) {
     writeText(doc, fonts, `Note: ${input.notes.languageWarning.slice(0, 160)}`, {
       x: PAGE.margin,
@@ -276,6 +346,7 @@ function drawContents(
       doc.switchToPage(pageIndex);
     }
 
+    const numLabel = `${i + 1}.`;
     const label = `${i + 1}.  ${section.heading}`;
     const pageLabel = String(pageOf[i] ?? 0);
     const y = doc.y;
@@ -285,6 +356,15 @@ function drawContents(
     const pageWidth = doc.widthOfString(pageLabel);
     const maxLabel = CONTENT_WIDTH - pageWidth - 30;
     const text = labelWidth > maxLabel ? `${label.slice(0, Math.floor(maxLabel / 5.4))}…` : label;
+
+    writeText(doc, fonts, numLabel, {
+      x: PAGE.margin,
+      y,
+      width: 24,
+      size: 10.5,
+      bold: true,
+      color: COLORS.accent,
+    });
 
     writeText(doc, fonts, text, {
       x: PAGE.margin,
@@ -347,19 +427,24 @@ function sectionHeading(
   ensureSpace(doc, 110);
   doc.moveDown(1.1);
 
+  const badgeY = doc.y;
+  doc.save();
+  doc.roundedRect(PAGE.margin, badgeY, 34, 24, 6).fill(COLORS.accent);
+  doc.restore();
   writeText(doc, fonts, String(number).padStart(2, "0"), {
     x: PAGE.margin,
-    y: doc.y,
-    width: 30,
-    size: 15,
+    y: badgeY + 6,
+    width: 34,
+    size: 11,
     bold: true,
-    color: COLORS.accent,
+    color: COLORS.white,
+    align: "center",
   });
 
   writeRich(doc, fonts, title, {
-    x: PAGE.margin + 32,
-    y: doc.y,
-    width: CONTENT_WIDTH - 32,
+    x: PAGE.margin + 46,
+    y: badgeY,
+    width: CONTENT_WIDTH - 46,
     size: 15,
     bold: true,
     color: COLORS.ink,
@@ -368,28 +453,41 @@ function sectionHeading(
 
   if (timestamp !== undefined) {
     doc.moveDown(0.1);
-    writeText(doc, fonts, formatTimestamp(timestamp), {
-      x: PAGE.margin + 32,
-      width: CONTENT_WIDTH - 32,
+    writeText(doc, fonts, `▶ ${formatTimestamp(timestamp)}`, {
+      x: PAGE.margin + 46,
+      width: CONTENT_WIDTH - 46,
       size: 8.5,
-      color: COLORS.faint,
+      bold: true,
+      color: COLORS.teal,
     });
   }
 
   doc.moveDown(0.45);
-  rule(doc, doc.y, COLORS.rule);
+  const ruleY = doc.y;
+  doc.save();
+  doc.rect(PAGE.margin, ruleY, 54, 2).fill(COLORS.teal);
+  doc.restore();
+  rule(doc, ruleY, COLORS.rule);
   doc.moveDown(0.7);
 }
 
 function subHeading(doc: PDFKit.PDFDocument, fonts: RegisteredFonts, text: string): void {
   ensureSpace(doc, 70);
   doc.moveDown(0.55);
-  writeRich(doc, fonts, text, {
+  writeText(doc, fonts, "▍", {
     x: PAGE.margin,
-    width: CONTENT_WIDTH,
+    y: doc.y,
+    width: 14,
     size: 11.5,
     bold: true,
-    color: COLORS.ink,
+    color: COLORS.teal,
+  });
+  writeRich(doc, fonts, text, {
+    x: PAGE.margin + 14,
+    width: CONTENT_WIDTH - 14,
+    size: 11.5,
+    bold: true,
+    color: COLORS.accentDeep,
   });
   doc.moveDown(0.35);
 }
@@ -406,10 +504,45 @@ function paragraph(doc: PDFKit.PDFDocument, fonts: RegisteredFonts, text: string
   doc.moveDown(0.5);
 }
 
+function tipBlock(doc: PDFKit.PDFDocument, fonts: RegisteredFonts, text: string): void {
+  const innerWidth = CONTENT_WIDTH - 40;
+  doc.font(fonts.body).fontSize(9.8);
+  const textHeight = doc.heightOfString(stripBold(text), { width: innerWidth, lineGap: 2.4 });
+  const boxHeight = textHeight + 30;
+  ensureSpace(doc, boxHeight + 8);
+  doc.moveDown(0.3);
+
+  const top = doc.y;
+  doc.save();
+  doc.roundedRect(PAGE.margin, top, CONTENT_WIDTH, boxHeight, 6).fill(COLORS.amberSoft);
+  doc.rect(PAGE.margin, top, 4, boxHeight).fill(COLORS.amberBorder);
+  doc.restore();
+
+  writeText(doc, fonts, "★ EXAM TIP", {
+    x: PAGE.margin + 18,
+    y: top + 9,
+    width: innerWidth,
+    size: 7.5,
+    bold: true,
+    color: COLORS.amber,
+  });
+
+  writeRich(doc, fonts, text, {
+    x: PAGE.margin + 18,
+    y: top + 21,
+    width: innerWidth,
+    size: 9.8,
+    color: COLORS.body,
+    lineGap: 2.4,
+  });
+
+  doc.y = top + boxHeight + 6;
+}
+
 function bullet(doc: PDFKit.PDFDocument, fonts: RegisteredFonts, text: string): void {
   ensureSpace(doc, 26);
   const y = doc.y;
-  doc.fillColor(COLORS.accent).font(fonts.bodyBold).fontSize(9).text("•", PAGE.margin + 3, y + 1, {
+  doc.fillColor(COLORS.teal).font(fonts.bodyBold).fontSize(9).text("•", PAGE.margin + 3, y + 1, {
     width: 12,
     lineBreak: false,
   });
@@ -481,7 +614,7 @@ function table(
     for (let i = 0; i < cols; i++) {
       const cell = stripBold(cells[i] ?? "");
       doc
-        .fillColor(bold ? COLORS.ink : COLORS.body)
+        .fillColor(bold ? COLORS.accentDeep : COLORS.body)
         .font(bold ? fonts.bodyBold : fonts.body)
         .fontSize(fontSize)
         .text(cell, PAGE.margin + i * colWidth + padding, top + padding, {
@@ -500,8 +633,8 @@ function table(
 
   doc.moveDown(0.3);
   ensureSpace(doc, 46);
-  drawRow(headers, true, COLORS.panel);
-  rows.forEach((row, index) => drawRow(row, false, index % 2 === 1 ? "#fbfcfe" : undefined));
+  drawRow(headers, true, COLORS.accentSoft);
+  rows.forEach((row, index) => drawRow(row, false, index % 2 === 1 ? COLORS.tealSoft : undefined));
   doc.moveDown(0.7);
 }
 
@@ -515,6 +648,7 @@ function renderBlocks(
     if (block.type === "para") paragraph(doc, fonts, block.text);
     else if (block.type === "bullets") block.items.forEach((item) => bullet(doc, fonts, item));
     else if (block.type === "steps") steps(doc, fonts, block.items);
+    else if (block.type === "tip") tipBlock(doc, fonts, block.text);
     else if (block.type === "table") table(doc, fonts, block.headers, block.rows);
   }
 }
@@ -541,43 +675,55 @@ function takeawaysBox(
   doc.moveDown(0.5);
 
   const startY = doc.y;
-  const innerWidth = CONTENT_WIDTH - 34;
+  const innerWidth = CONTENT_WIDTH - 66;
   doc.font(fonts.body).fontSize(BODY_SIZE);
   const heights = items.map((item) =>
-    doc.heightOfString(stripBold(item), { width: innerWidth - 16, lineGap: BODY_LEADING }),
+    doc.heightOfString(stripBold(item), { width: innerWidth, lineGap: BODY_LEADING }),
   );
-  const boxHeight = 40 + heights.reduce((sum, h) => sum + h + 8, 0);
+  const rowHeights = heights.map((h) => Math.max(30, h + 14));
+  const boxHeight = 44 + rowHeights.reduce((sum, h) => sum + h + 8, 0);
 
   if (startY + boxHeight > pageBottom(doc)) doc.addPage();
 
   const top = doc.y;
-  doc.rect(PAGE.margin, top, CONTENT_WIDTH, boxHeight).fill(COLORS.accentSoft);
-  doc.rect(PAGE.margin, top, 3, boxHeight).fill(COLORS.accent);
+  doc.save();
+  doc.roundedRect(PAGE.margin, top, CONTENT_WIDTH, boxHeight, 10).fill(COLORS.accentSoft);
+  doc.rect(PAGE.margin, top, 4, boxHeight).fill(COLORS.accent);
+  doc.restore();
 
   writeText(doc, fonts, "KEY TAKEAWAYS", {
-    x: PAGE.margin + 18,
-    y: top + 13,
-    width: CONTENT_WIDTH - 36,
+    x: PAGE.margin + 20,
+    y: top + 15,
+    width: CONTENT_WIDTH - 40,
     size: 8.5,
     bold: true,
     color: COLORS.accent,
   });
 
-  let y = top + 30;
+  let y = top + 34;
   for (let i = 0; i < items.length; i++) {
-    doc.fillColor(COLORS.accent).font(fonts.bodyBold).fontSize(8.5).text("•", PAGE.margin + 18, y + 1, {
-      width: 10,
-      lineBreak: false,
+    const rowH = rowHeights[i];
+    doc.save();
+    doc.circle(PAGE.margin + 27, y + 9, 8).fill(COLORS.accent);
+    doc.restore();
+    writeText(doc, fonts, String(i + 1), {
+      x: PAGE.margin + 19,
+      y: y + 5,
+      width: 16,
+      size: 8,
+      bold: true,
+      color: COLORS.white,
+      align: "center",
     });
     writeRich(doc, fonts, items[i], {
-      x: PAGE.margin + 32,
-      y,
-      width: CONTENT_WIDTH - 52,
+      x: PAGE.margin + 44,
+      y: y + 2,
+      width: innerWidth,
       size: 9.8,
       color: COLORS.body,
       lineGap: 2.6,
     });
-    y += heights[i] + 8;
+    y += rowH + 8;
   }
 
   doc.y = top + boxHeight + 10;
@@ -753,13 +899,21 @@ function addFooters(
         lineBreak: false,
       });
 
+    const pageLabel = `Page ${i - firstBodyIndex + 1} of ${total}`;
+    doc.font(fonts.bodyBold).fontSize(8);
+    const pageWidth = doc.widthOfString(pageLabel) + 18;
+    doc.save();
     doc
-      .fillColor(COLORS.muted)
+      .roundedRect(PAGE.margin + CONTENT_WIDTH - pageWidth, doc.page.height - 41, pageWidth, 16, 8)
+      .fill(COLORS.accentSoft);
+    doc.restore();
+    doc
+      .fillColor(COLORS.accentDeep)
       .font(fonts.bodyBold)
       .fontSize(8)
-      .text(`Page ${i - firstBodyIndex + 1} of ${total}`, PAGE.margin, doc.page.height - 36, {
-        width: CONTENT_WIDTH,
-        align: "right",
+      .text(pageLabel, PAGE.margin + CONTENT_WIDTH - pageWidth, doc.page.height - 37, {
+        width: pageWidth,
+        align: "center",
         lineBreak: false,
       });
 
@@ -825,13 +979,26 @@ export async function renderPdf(input: RenderInput): Promise<void> {
   doc.moveDown(0.8);
 
   if (notes.summary) {
-    writeRich(doc, fonts, notes.summary, {
-      x: PAGE.margin,
-      width: CONTENT_WIDTH,
-      size: 11,
-      color: COLORS.body,
-      lineGap: 3.6,
+    const summaryText = notes.summary;
+    doc.font(fonts.body).fontSize(10.8);
+    const summaryHeight = doc.heightOfString(stripBold(summaryText), {
+      width: CONTENT_WIDTH - 36,
+      lineGap: 3.4,
     });
+    const boxTop = doc.y;
+    doc.save();
+    doc.roundedRect(PAGE.margin, boxTop, CONTENT_WIDTH, summaryHeight + 24, 8).fill(COLORS.tealSoft);
+    doc.rect(PAGE.margin, boxTop, 4, summaryHeight + 24).fill(COLORS.teal);
+    doc.restore();
+    writeRich(doc, fonts, summaryText, {
+      x: PAGE.margin + 18,
+      y: boxTop + 12,
+      width: CONTENT_WIDTH - 36,
+      size: 10.8,
+      color: COLORS.body,
+      lineGap: 3.4,
+    });
+    doc.y = boxTop + summaryHeight + 24;
     doc.moveDown(0.5);
   }
 

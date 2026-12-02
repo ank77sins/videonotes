@@ -7,12 +7,18 @@ import { formatTimestamp } from "../../lib/youtube/url";
 import { timestampChip } from "./timestamp-links";
 
 const COLORS = {
-  ink: "#0f172a",
-  body: "#1e293b",
-  muted: "#64748b",
-  faint: "#94a3b8",
-  accent: "#4338ca",
+  ink: "#0b1220",
+  body: "#1f2937",
+  muted: "#5b6b82",
+  faint: "#93a2b8",
+  accent: "#4f46e5",
+  accentDeep: "#3730a3",
   accentSoft: "#eef2ff",
+  teal: "#0d9488",
+  tealSoft: "#ecfdf5",
+  amber: "#b45309",
+  amberSoft: "#fffbeb",
+  amberBorder: "#f59e0b",
   rule: "#e2e8f0",
   panel: "#f8fafc",
   white: "#ffffff",
@@ -186,6 +192,31 @@ function proseSection(doc: PDFKit.PDFDocument, fonts: RegisteredFonts, prose: st
       continue;
     }
     ensureSpace(doc, 36);
+    const tip = /^>\s*★?\s*Exam tip:\s*(.+)$/i.exec(paragraph.replace(/\n/g, " ").trim());
+    if (tip) {
+      const tipText = tip[1].trim();
+      doc.font(fonts.body).fontSize(9.8);
+      const height = doc.heightOfString(tipText, { width: CONTENT_WIDTH - 36, lineGap: 2.4 }) + 26;
+      ensureSpace(doc, height + 8);
+      const top = doc.y;
+      doc.save();
+      doc.roundedRect(PAGE.margin, top, CONTENT_WIDTH, height, 6).fill(COLORS.amberSoft);
+      doc.rect(PAGE.margin, top, 4, height).fill(COLORS.amberBorder);
+      doc.restore();
+      doc.fillColor(COLORS.amber).font(fonts.bodyBold).fontSize(7.5);
+      doc.text("★ EXAM TIP", PAGE.margin + 18, top + 8, { width: CONTENT_WIDTH - 36 });
+      writeText(doc, fonts, tipText, {
+        x: PAGE.margin + 18,
+        y: top + 20,
+        width: CONTENT_WIDTH - 36,
+        size: 9.8,
+        color: COLORS.body,
+        lineGap: 2.4,
+      });
+      doc.y = top + height + 6;
+      doc.moveDown(0.4);
+      continue;
+    }
     if (looksLikeCode(paragraph)) {
       const code = paragraph
         .replace(/^```[a-zA-Z0-9]*\n?/, "")

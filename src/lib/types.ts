@@ -41,6 +41,8 @@ export interface PdfOptions {
   mergeRepetitions?: boolean;
   /** Drop conversational fluff, intros and outros. */
   excludeFluff?: boolean;
+  /** Run a final AI review pass (spelling, facts, completeness). Default true. */
+  deepReview?: boolean;
 }
 
 export const DEFAULT_OPTIONS: PdfOptions = {
@@ -59,6 +61,7 @@ export const DEFAULT_OPTIONS: PdfOptions = {
   outputFormat: "",
   mergeRepetitions: true,
   excludeFluff: true,
+  deepReview: true,
 };
 
 export interface TranscriptSegment {
@@ -88,6 +91,7 @@ export type NotesBlock =
   | { type: "para"; text: string }
   | { type: "bullets"; items: string[] }
   | { type: "steps"; items: string[] }
+  | { type: "tip"; text: string }
   | { type: "table"; headers: string[]; rows: string[][] };
 
 export interface NotesSubsection {
@@ -112,6 +116,10 @@ export interface NotesDocument {
   excluded?: string[];
   warning?: string;
   languageWarning?: string;
+  /** True once the AI review/fact-check pass has run. */
+  reviewed?: boolean;
+  /** Non-fatal problem encountered during review (kept notes are still usable). */
+  reviewWarning?: string;
 }
 
 export type JobStatus = "queued" | "running" | "done" | "error" | "cancelled";

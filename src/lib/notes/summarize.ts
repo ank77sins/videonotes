@@ -5,7 +5,10 @@ import { envKeyForProvider } from "@/core/config/provider-env";
 import { resolveTargetLanguage } from "@/core/config/languages";
 import { runLocalStages, runLocalStagesChunked, type LocalStagesResult } from "@/core/run-local";
 import { probeModels } from "@/lib/llm/health";
-import { formatMasterpack, resetApiCallCount } from "@/core/api/inferbase-client";
+import { formatMasterpack, resetApiCallCount, reviewChunk } from "@/core/api/inferbase-client";
+import { chunkReviewText, reviewNotes } from "@/core/notes/review";
+import { notesToReviewText } from "@/core/notes/notes-text";
+import type { Config } from "@/core/config/defaults";
 import { shouldChunk, autoScaleChunkMinutes, combineProse, combineMasterpacks, type ProducedPart } from "@/core/long-video";
 import { masterpackToNotes } from "@/core/notes-adapter";
 import { detectLanguage } from "@/core/fetch/language-detect";
@@ -599,6 +602,57 @@ function slidesSection(slides: SlideItem[]): NotesSection | null {
   return { heading: "Slides & visuals", bullets: items, blocks: [{ type: "bullets", items }] };
 }
 
+/**
+ * Runs the final review/fact-check pass over the finished notes. Never throws:
+ * on failure the unreviewed notes are returned with a warning.
+ */
+async function applyReview(
+  notes: NotesDocument,
+  opts: {
+    config: Config;
+    videoId: string;
+    title: string;
+    targetLang: string;
+    depth: string;
+    enabled: boolean;
+    onProgress?: (step: string, pct: number) => void;
+  },
+): Promise<NotesDocument> {
+  if (!opts.enabled) return notes;
+  try {
+    const chunks = chunkReviewText(notesToReviewText(notes));
+    if (!chunks.length) return notes;
+    resetApiCallCount(chunks.length);
+    return await reviewNotes(notes, {
+      title: opts.title,
+      targetLang: opts.targetLang,
+      depth: opts.depth,
+      onProgress: (index, total) =>
+        opts.onProgress?.(
+          `Reviewing & fact-checking (${index + 1}/${total})`,
+          Math.round(88 + ((index + 1) / total) * 4),
+        ),
+      runChunk: async ({ text, index }) => {
+        const result = await reviewChunk({
+          config: opts.config,
+          text,
+          videoId: opts.videoId,
+          chunkIndex: index,
+          title: opts.title,
+          targetLang: opts.targetLang,
+          depth: opts.depth,
+        });
+        return result.text;
+      },
+    });
+  } catch (error) {
+    return {
+      ...notes,
+      reviewWarning: `The final review pass failed (${error instanceof Error ? error.message.slice(0, 120) : "error"}); notes are shown as first written.`,
+    };
+  }
+}
+
 export async function buildNotes(
   segments: TranscriptSegment[],
   meta: VideoMeta,
@@ -741,7 +795,16 @@ export async function buildNotes(
       if (languageMismatch) {
         notes.languageWarning = `The model answered in "${mismatchLang}" instead of "${targetLang}" — some sentences may not be translated.`;
       }
-      return { notes, usedAi: true };
+      const reviewed = await applyReview(notes, {
+        config,
+        videoId: video.videoId,
+        title: meta.title,
+        targetLang,
+        depth,
+        enabled: options.deepReview !== false,
+        onProgress,
+      });
+      return { notes: reviewed, usedAi: true };
     }
 
     onProgress?.("Formatting the masterpack (one API call)", 72);
@@ -760,7 +823,16 @@ export async function buildNotes(
     if (result.languageMismatch) {
       notes.languageWarning = `The model answered in "${result.detectedLang}" instead of "${targetLang}" — some sentences may not be translated.`;
     }
-    return { notes, usedAi: true };
+    const reviewed = await applyReview(notes, {
+      config,
+      videoId: video.videoId,
+      title: meta.title,
+      targetLang,
+      depth,
+      enabled: options.deepReview !== false,
+      onProgress,
+    });
+    return { notes: reviewed, usedAi: true };
   } catch (error) {
     const reason = error instanceof Error ? error.message : "The AI model failed.";
     return { notes: { ...buildLocalNotes(), warning: reason }, usedAi: false };
