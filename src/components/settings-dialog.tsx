@@ -215,7 +215,7 @@ export function SettingsDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4">
+        <div className="max-h-[70vh] space-y-4 overflow-y-auto overflow-x-hidden pr-1">
           <div className="space-y-2">
             <Label htmlFor="provider">Provider</Label>
             <Select
@@ -388,29 +388,29 @@ export function SettingsDialog({
               ) : null}
 
               {bench.kind === "done" ? (
-                <div className="space-y-2 rounded-md border bg-muted/30 p-3">
+                <div className="w-full min-w-0 space-y-2 rounded-md border bg-muted/30 p-3">
                   {bench.best ? (
-                    <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
-                      Best model: {bench.best} — selected for you.
+                    <p className="break-words text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                      Best model: <span className="font-mono">{bench.best}</span> — selected for you.
                     </p>
                   ) : (
-                    <p className="text-xs text-destructive">
+                    <p className="break-words text-xs text-destructive">
                       {bench.error ?? "No model answered with this key."}
                     </p>
                   )}
                   {bench.results.length ? (
-                    <ul className="space-y-1.5">
+                    <ul className="max-h-64 space-y-2 overflow-y-auto pr-1">
                       {bench.results.map((result) => (
-                        <li key={result.model} className="space-y-1">
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="truncate font-mono" title={result.model}>
+                        <li key={result.model} className="min-w-0 space-y-1">
+                          <div className="flex min-w-0 items-baseline justify-between gap-2 text-xs">
+                            <span className="min-w-0 flex-1 truncate font-mono" title={result.model}>
                               {result.model}
                             </span>
                             <span
                               className={
                                 result.ok
-                                  ? "shrink-0 tabular-nums text-emerald-600 dark:text-emerald-400"
-                                  : "shrink-0 tabular-nums text-destructive"
+                                  ? "shrink-0 whitespace-nowrap tabular-nums text-emerald-600 dark:text-emerald-400"
+                                  : "shrink-0 whitespace-nowrap tabular-nums text-destructive"
                               }
                             >
                               {result.ok ? `${result.strength} · ${result.score}%` : "failed"}
@@ -438,9 +438,9 @@ export function SettingsDialog({
                       ))}
                     </ul>
                   ) : null}
-                  <p className="text-[11px] text-muted-foreground">
-                    Strength % = works (40) + speed (40) + clean answer (20). Each model was pinged
-                    once. Excellent ≥ 90, Strong ≥ 75, Good ≥ 60, Fair ≥ 40.
+                  <p className="text-[11px] leading-snug text-muted-foreground">
+                    Strength % = works (40) + speed (40) + clean answer (20). Only chat models are
+                    tested. Excellent ≥ 90, Strong ≥ 75, Good ≥ 60, Fair ≥ 40.
                   </p>
                 </div>
               ) : null}

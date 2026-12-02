@@ -113,13 +113,13 @@ function timeoutFor(cfg: LlmConfig, maxTokens: number): number {
 export async function complete(
   cfg: LlmConfig,
   messages: ChatMessage[],
-  opts: { temperature?: number; maxTokens?: number } = {},
+  opts: { temperature?: number; maxTokens?: number; timeoutMs?: number } = {},
 ): Promise<string> {
   assertConfigured(cfg);
   const primary = resolveModel(cfg);
   const temperature = opts.temperature ?? 0.3;
   const maxTokens = opts.maxTokens ?? 4096;
-  const timeoutMs = timeoutFor(cfg, maxTokens);
+  const timeoutMs = opts.timeoutMs ?? timeoutFor(cfg, maxTokens);
 
   const candidates = [primary, ...(cfg.fallbackModels ?? []).filter((m) => m.trim() && m.trim() !== primary)].slice(0, 6);
   let lastError: unknown;

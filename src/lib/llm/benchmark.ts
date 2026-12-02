@@ -28,8 +28,38 @@ export interface BenchmarkResult {
   error?: string;
 }
 
-const MAX_MODELS = 12;
-const PROBE_TIMEOUT_MS = 20000;
+const MAX_MODELS = 8;
+const PROBE_TIMEOUT_MS = 8000;
+const CONCURRENCY = 6;
+
+/**
+ * Models whose names say they are not chat/completion models (embeddings,
+ * rerankers, detectors, PII classifiers, vision/audio encoders). Pinging them
+ * wastes time and floods the UI with 404s, so they are skipped up front.
+ */
+const NON_CHAT_PATTERN =
+  /(embed|embedding|rerank|reranker|calibration|detector|detect|pii|guard|moderation|classifier|vision|clip|whisper|audio|tts|speech|ocr|segment|sam|diffusion|stable-diffusion|flux|sdxl|upscal|nemo|parakeet|parse|retriev|bge-|e5-|gte-|arctic-embed|colbert|sentence|coder|starcoder|codestral|code-?llama)/i;
+
+/** Prefer well-known strong chat families so the first few probes are useful. */
+const PREFERRED_PATTERN =
+  /(gpt-4|gpt-4o|gpt-5|o3|o4|claude|sonnet|opus|gemini-(?:2|1\.5)|llama-?3|llama-?4|qwen2\.5|qwen3|deepseek|mistral-large|mixtral|command-r|70b|72b|405b|instruct|chat)/i;
+
+function preferenceScore(model: string): number {
+  let score = 0;
+  if (PREFERRED_PATTERN.test(model)) score += 10;
+  if (/instruct|chat/i.test(model)) score += 3;
+  // Slightly favour larger models for study notes.
+  if (/\b(70b|72b|120b|405b)\b/i.test(model)) score += 4;
+  if (/\b(1b|1\.5b|2b|3b|4b|7b|8b)\b/i.test(model)) score -= 1;
+  return score;
+}
+
+/** Only test models that plausibly chat. Keeps the run short and the list useful. */
+export function isChatModel(model: string): boolean {
+  if (!model.trim()) return false;
+  if (NON_CHAT_PATTERN.test(model)) return false;
+  return true;
+}
 
 async function listModels(cfg: LlmConfig): Promise<string[]> {
   if (cfg.provider === "ollama") {
@@ -111,7 +141,7 @@ async function probeOne(cfg: LlmConfig, model: string): Promise<ModelScore> {
         { role: "system", content: "Reply with the single word: ready" },
         { role: "user", content: "ping" },
       ],
-      { temperature: 0, maxTokens: 16 },
+      { temperature: 0, maxTokens: 16, timeoutMs: PROBE_TIMEOUT_MS },
     );
     const latencyMs = Date.now() - started;
     if (!reply.trim()) {
@@ -134,13 +164,24 @@ async function probeOne(cfg: LlmConfig, model: string): Promise<ModelScore> {
       score: 0,
       strength: "Unusable",
       latencyMs: Date.now() - started,
-      error: message.slice(0, 200),
+      error: summarizeError(message),
     };
   }
 }
 
-/** Runs a bounded number of probes in parallel so the UI stays responsive. */
-async function probeAll(cfg: LlmConfig, models: string[], concurrency = 4): Promise<ModelScore[]> {
+/** Turns a long provider error into one short, readable line. */
+export function summarizeError(message: string): string {
+  if (/\b404\b|not found/i.test(message)) return "Not available for this account";
+  if (/\b401\b|unauthori[sz]ed|invalid.*key/i.test(message)) return "Invalid API key";
+  if (/\b403\b|forbidden/i.test(message)) return "Access denied for this key";
+  if (/\b429\b|rate limit/i.test(message)) return "Rate limited — try again shortly";
+  if (/\b5\d\d\b/.test(message)) return "Provider error (server side)";
+  if (/timed out|timeout|took longer than/i.test(message)) return "Timed out";
+  return message.replace(/\s+/g, " ").slice(0, 90);
+}
+
+/** Runs probes in parallel so the whole run finishes in a few seconds. */
+async function probeAll(cfg: LlmConfig, models: string[], concurrency = CONCURRENCY): Promise<ModelScore[]> {
   const queue = [...models];
   const results: ModelScore[] = [];
   const workers = Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
@@ -158,25 +199,32 @@ export async function benchmarkModels(cfg: LlmConfig, maxModels = MAX_MODELS): P
   const primary = resolveModel(cfg);
   const listed = await listModels(cfg);
 
+  // Chat-capable models first (best-looking families first), then the primary
+  // even if its name looks unusual (the user may have picked it deliberately).
+  const chatModels = listed
+    .filter(isChatModel)
+    .sort((a, b) => preferenceScore(b) - preferenceScore(a));
+  const ordered = [primary, ...chatModels.filter((model) => model !== primary)];
+
   const candidates: string[] = [];
-  for (const model of [primary, ...listed]) {
+  for (const model of ordered) {
     if (!model.trim() || candidates.includes(model)) continue;
     candidates.push(model);
     if (candidates.length >= maxModels) break;
   }
   if (!candidates.length) candidates.push(primary);
 
-  const started = Date.now();
   const results = await probeAll(cfg, candidates);
-  const elapsed = Date.now() - started;
 
-  if (elapsed > PROBE_TIMEOUT_MS * 4) {
-    // Not an error, just note it took a while.
-  }
+  // Rank by connection quality PLUS a quality preference, so a fast coding or
+  // tiny model does not beat a strong general chat model just on latency.
+  const selectionScore = (result: ModelScore): number =>
+    (result.ok ? result.score : -1) + preferenceScore(result.model) * 3;
 
   results.sort((a, b) => {
     if (a.ok !== b.ok) return a.ok ? -1 : 1;
-    if (b.score !== a.score) return b.score - a.score;
+    const diff = selectionScore(b) - selectionScore(a);
+    if (diff !== 0) return diff;
     return (a.latencyMs ?? Infinity) - (b.latencyMs ?? Infinity);
   });
 

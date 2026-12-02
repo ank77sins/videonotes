@@ -56,3 +56,45 @@ describe("strength labels", () => {
     expect(strengthLabel(100, false)).toBe("Unusable");
   });
 });
+
+import { isChatModel, summarizeError } from "../src/lib/llm/benchmark";
+
+describe("chat-model filtering", () => {
+  test("skips embeddings, detectors and other non-chat models", () => {
+    for (const model of [
+      "nvidia/embed-qa-4",
+      "nvidia/ising-calibration-1.5-31b",
+      "nvidia/ai-synthetic-video-detector",
+      "fastino/gliner2-pii",
+      "BAAI/bge-large-en",
+      "openai/whisper-large",
+    ]) {
+      expect(isChatModel(model)).toBe(false);
+    }
+  });
+
+  test("keeps real chat models", () => {
+    for (const model of [
+      "poolside/laguna-xs-2.1",
+      "google/gemma-3-12b-it",
+      "llama-3.3-70b-versatile",
+      "gpt-4o-mini",
+      "qwen2.5-72b-instruct",
+    ]) {
+      expect(isChatModel(model)).toBe(true);
+    }
+  });
+});
+
+describe("error summarising", () => {
+  test("turns noisy provider errors into short lines", () => {
+    expect(summarizeError('LLM request failed (404): {"detail":"Function not found"}')).toBe(
+      "Not available for this account",
+    );
+    expect(summarizeError("LLM request failed (401): invalid key")).toBe("Invalid API key");
+    expect(summarizeError("LLM request failed (429): rate limit")).toBe(
+      "Rate limited — try again shortly",
+    );
+    expect(summarizeError("The model took longer than 600s to respond")).toBe("Timed out");
+  });
+});
