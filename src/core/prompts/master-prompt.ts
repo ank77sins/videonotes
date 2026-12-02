@@ -50,6 +50,16 @@ WRITING STYLE.
     topic is, then list the concrete facts as bullets: years, Article numbers,
     names, provisions, numbers, definitions. Every bullet must carry a real
     fact from the masterpack, not a description of what was said.
+10a. NEVER OUTPUT AN EMPTY OR THIN SECTION. Every "##" section MUST contain at
+    least TWO bullets, each with a concrete fact (a year, name, number, title,
+    battle, place or provision). A section with only an introductory sentence
+    is a failure. If a subtopic has facts, those facts MUST appear as bullets.
+10b. KEEP THE SPECIFICS. Do not replace a concrete detail ("Bahlul Khan Lodi
+    ruled 1451-1489") with a vague summary ("the Lodi dynasty ruled for a long
+    time"). Preserve every year, range and name the masterpack gives you.
+10c. PREFER THE MASTERPACK'S TOPIC NAMES. When a chapter/subtopic title names a
+    real topic ("Khiljis", "Tughlaqs", "Diwan-i-arz"), use that specific name as
+    the heading instead of a generic word like "Introduction" or "Overview".
 11. Write in the requested TARGET LANGUAGE. Translate every sentence and every
     heading; do not transliterate. Proper nouns (names, places, act names) may
     remain in their original form.

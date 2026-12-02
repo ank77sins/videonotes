@@ -161,6 +161,34 @@ function proseToNotes(prose: string, mp: Masterpack): NotesDocument {
     });
   }
 
+  // Safety net: if the model produced a section with no facts (only an intro
+  // sentence), fill it from the masterpack so the PDF never has empty topics.
+  let chapterCursor = 0;
+  for (const section of sections) {
+    if (section.bullets.length || (section.subsections?.length ?? 0) > 0) {
+      chapterCursor++;
+      continue;
+    }
+    const byTime =
+      section.timestamp !== undefined
+        ? mp.outline.find(
+            (chapter) =>
+              section.timestamp! >= chapter.timeRange[0] && section.timestamp! <= chapter.timeRange[1],
+          )
+        : undefined;
+    const chapter = byTime ?? mp.outline[chapterCursor] ?? mp.outline[mp.outline.length - 1];
+    chapterCursor++;
+    if (!chapter) continue;
+    const facts = chapter.subtopics
+      .flatMap((subtopic) => subtopic.keyPoints)
+      .map((point) => point.trim())
+      .filter(Boolean)
+      .slice(0, 6);
+    if (!facts.length) continue;
+    section.bullets = facts;
+    section.blocks = [...(section.blocks ?? []), { type: "bullets", items: facts }];
+  }
+
   return {
     title: mp.title,
     summary: summary || `Study notes for ${mp.title}.`,

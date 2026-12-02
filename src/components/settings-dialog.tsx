@@ -61,6 +61,21 @@ function canListModels(provider: LlmProvider): boolean {
 
 type TestState = { kind: "idle" } | { kind: "testing" } | { kind: "ok"; reply: string } | { kind: "error"; error: string };
 
+interface ModelScore {
+  model: string;
+  ok: boolean;
+  score: number;
+  strength: string;
+  latencyMs: number | null;
+  reply?: string;
+  error?: string;
+}
+
+type BenchState =
+  | { kind: "idle" }
+  | { kind: "running" }
+  | { kind: "done"; best: string | null; results: ModelScore[]; error?: string };
+
 export function SettingsDialog({
   settings,
   onSave,
@@ -74,6 +89,7 @@ export function SettingsDialog({
 }) {
   const [draft, setDraft] = useState<Settings>(settings);
   const [test, setTest] = useState<TestState>({ kind: "idle" });
+  const [bench, setBench] = useState<BenchState>({ kind: "idle" });
   const [models, setModels] = useState<string[]>([]);
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [loadingModels, setLoadingModels] = useState(false);
@@ -82,6 +98,7 @@ export function SettingsDialog({
     if (open) {
       setDraft(settings);
       setTest({ kind: "idle" });
+      setBench({ kind: "idle" });
     }
   }, [open, settings]);
 
@@ -155,6 +172,35 @@ export function SettingsDialog({
       else setTest({ kind: "error", error: data.error ?? "Connection failed." });
     } catch (err) {
       setTest({ kind: "error", error: err instanceof Error ? err.message : "Connection failed." });
+    }
+  };
+
+  const runBenchmark = async () => {
+    setBench({ kind: "running" });
+    try {
+      const res = await fetch("/api/llm/benchmark", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ llm: toLlmConfig({ ...draft, model: effectiveModel }) }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        best?: string | null;
+        results?: ModelScore[];
+        error?: string;
+      };
+      const results = data.results ?? [];
+      setBench({ kind: "done", best: data.best ?? null, results, error: data.error });
+      if (data.best) {
+        setDraft((prev) => ({ ...prev, model: data.best as string }));
+      }
+    } catch (err) {
+      setBench({
+        kind: "done",
+        best: null,
+        results: [],
+        error: err instanceof Error ? err.message : "Could not test the models.",
+      });
     }
   };
 
@@ -321,6 +367,82 @@ export function SettingsDialog({
                   Paste your key and base URL, then click Load models to see what you can use. You
                   can also type a model name.
                 </p>
+              ) : null}
+
+              <Button
+                variant="secondary"
+                size="sm"
+                type="button"
+                className="w-full"
+                onClick={() => void runBenchmark()}
+                disabled={bench.kind === "running" || !draft.apiKey.trim()}
+              >
+                {bench.kind === "running"
+                  ? "Testing every model…"
+                  : "Test all models & auto-pick the best"}
+              </Button>
+              {!draft.apiKey.trim() ? (
+                <p className="text-xs text-muted-foreground">
+                  Add your API key above to benchmark the models this key can reach.
+                </p>
+              ) : null}
+
+              {bench.kind === "done" ? (
+                <div className="space-y-2 rounded-md border bg-muted/30 p-3">
+                  {bench.best ? (
+                    <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                      Best model: {bench.best} — selected for you.
+                    </p>
+                  ) : (
+                    <p className="text-xs text-destructive">
+                      {bench.error ?? "No model answered with this key."}
+                    </p>
+                  )}
+                  {bench.results.length ? (
+                    <ul className="space-y-1.5">
+                      {bench.results.map((result) => (
+                        <li key={result.model} className="space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="truncate font-mono" title={result.model}>
+                              {result.model}
+                            </span>
+                            <span
+                              className={
+                                result.ok
+                                  ? "shrink-0 tabular-nums text-emerald-600 dark:text-emerald-400"
+                                  : "shrink-0 tabular-nums text-destructive"
+                              }
+                            >
+                              {result.ok ? `${result.strength} · ${result.score}%` : "failed"}
+                              {result.ok && result.latencyMs !== null
+                                ? ` · ${(result.latencyMs / 1000).toFixed(1)}s`
+                                : ""}
+                            </span>
+                          </div>
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                            <div
+                              className={
+                                result.ok
+                                  ? "h-full rounded-full bg-emerald-500"
+                                  : "h-full rounded-full bg-destructive/60"
+                              }
+                              style={{ width: `${result.ok ? Math.max(4, result.score) : 100}%` }}
+                            />
+                          </div>
+                          {!result.ok && result.error ? (
+                            <p className="truncate text-[11px] text-muted-foreground" title={result.error}>
+                              {result.error}
+                            </p>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  <p className="text-[11px] text-muted-foreground">
+                    Strength % = works (40) + speed (40) + clean answer (20). Each model was pinged
+                    once. Excellent ≥ 90, Strong ≥ 75, Good ≥ 60, Fair ≥ 40.
+                  </p>
+                </div>
               ) : null}
             </div>
           ) : null}

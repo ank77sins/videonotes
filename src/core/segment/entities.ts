@@ -6,10 +6,23 @@ const COMMON = `a about above after again against all almost along already also 
 
 const STOPWORDS = new Set(COMMON.filter(Boolean));
 
+/**
+ * Words that dominate raw ASR transcripts (greetings, classroom chatter,
+ * generic nouns) but are never topic names. Without this, entity clustering
+ * produces headings like "Coming", "Everyone" or "Voice".
+ */
+const NOISE = `coming everyone everybody voice voices please shall class classes three four five horses horse questions question answer answers medieval history ancient modern polity economics mains students student sir brother girl bank video videos yesterday uploaded analysis subject subjects total topic topics important full complete static hot cool loudly quickly quiet quietly sit sitting turned started today tomorrow days day hello hey thank thanks welcome alright yeah hmm lets actually basically simply thing things sort lot lots bit little want wanted needed saying talk talking discuss discussing tell told ask asked asking gave making getting going went gone knew known think thought see saw seen look looked watch watched listen listening read reading write writing starting finish finished begin beginning ended part parts point points next second third number numbers also again still just even much many more most less least very really quite rather almost enough around here there where when what which who whom whose why how this that these those some any all both each every few none other another such same own only also too well now then than because since while during before after above below over under between among through across into onto from with without about against along behind beyond toward towards upon within`.split(
+  /\s+/,
+);
+for (const word of NOISE) STOPWORDS.add(word);
+
 const FILLER_SUFFIX = /(?:ly)$/i;
 
 function normalise(word: string): string {
-  return word.toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+  return word
+    .toLowerCase()
+    .replace(/['’]s$/, "")
+    .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
 }
 
 interface Token {
@@ -49,7 +62,7 @@ interface Candidate {
   capitalised: boolean;
 }
 
-const MIN_UNIGRAM = 5;
+const MIN_UNIGRAM = 4;
 const MAX_TERM_LENGTH = 3;
 
 function isUsable(word: string, size: number): boolean {
@@ -60,6 +73,8 @@ function isUsable(word: string, size: number): boolean {
   if (/^\d+$/.test(word)) return word.length >= 2;
   if (size === 1 && word.length < MIN_UNIGRAM) return false;
   if (size === 1 && FILLER_SUFFIX.test(word)) return false;
+  // Verb forms ("coming", "asked") are chatter, not topic names.
+  if (size === 1 && /(?:ing|ed)$/.test(word) && word.length < 9) return false;
   if (word.length < 3) return false;
   return true;
 }
@@ -107,6 +122,9 @@ export function extractEntities(blocks: Block[], topPerBlock = 6): BlockEntities
   const scored = new Map<string, number>();
   for (const candidate of candidates.values()) {
     if (candidate.freq < 2) continue;
+    // A lone common word is not a topic. ASR keeps proper nouns capitalised
+    // mid-sentence ("Akbar", "Iltutmish", "Delhi"), so require that signal.
+    if (candidate.length === 1 && !candidate.capitalised) continue;
     if (candidate.blocks.size > maxDocumentFrequency) continue;
 
     const lengthBonus = 1 + (candidate.length - 1) * 0.75;

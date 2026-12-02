@@ -40,12 +40,71 @@ function hardSplit(sentence: string): string[] {
   return chunks;
 }
 
-function splitSentences(text: string): string[] {
-  return (text.match(/[^.!?]+[.!?]*/g) ?? [text])
-    .map((sentence) => sentence.trim())
-    .filter((sentence) => sentence.length >= 40)
-    .filter((sentence) => sentence.split(/\s+/).length >= 6)
+
+const LEADING_FILLER = /^(?:so|and|but|now|okay|ok|alright|well|then|also|yes|yeah|hmm|uh|um)[,\s]+/i;
+
+/**
+ * Sentences that are classroom chatter rather than study content. Raw ASR is
+ * full of them, and they used to become the bullets of the final PDF.
+ */
+const FILLER_SENTENCE =
+  /^(?:hello|hey\b|hi\b|good (?:morning|afternoon|evening)|thank|thanks|please|sir\b|everyone\b|brother\b|i hope|i am|i have|i will|i want|i need|we are|we will|we have|you need|you can|you should|you have|let'?s|let us|are you|is it|shall we|can you|could you|do you|did you|will you|watch the video|go and watch|bring|sit\b|keep yourself|write it|come on|look at)/i;
+
+const FACT_KEYWORDS =
+  /\b(act|article|section|battle|dynasty|empire|sultanate|kingdom|built|founded|introduced|defeated|ruled|established|constructed|revenue|tax|policy|reform|treaty|invasion|administration|architecture|temple|mosque|fort|monument|title|post|governor|court|system|law|movement)\b/i;
+
+function cleanSentence(sentence: string): string {
+  return sentence
+    .replace(/^>+\s*/, "")
+    .replace(LEADING_FILLER, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Scores a sentence by how much exam-worthy fact it carries. */
+function scoreSentence(sentence: string): number {
+  let score = 0;
+  if (/\d/.test(sentence)) score += 3;
+  if (/\b(?:1[0-9]{3}|20[0-9]{2})\b/.test(sentence)) score += 2;
+  if (FACT_KEYWORDS.test(sentence)) score += 2;
+  const words = sentence.split(/\s+/);
+  const properNouns = words.filter((word, index) => index > 0 && /^[A-Z][a-z]+$/.test(word)).length;
+  score += Math.min(3, properNouns);
+  if (words.length >= 8 && words.length <= 30) score += 1;
+  if (/\b(?:was|were|is|are|had|has|did|built|founded|introduced|defeated)\b/i.test(sentence)) score += 1;
+  return score;
+}
+
+export function candidateSentences(text: string): string[] {
+  return (text.replace(/>>/g, " ").match(/[^.!?]+[.!?]*/g) ?? [text])
+    .map(cleanSentence)
+    .filter((sentence) => sentence.length >= 30)
+    .filter((sentence) => sentence.split(/\s+/).length >= 5)
+    .filter((sentence) => !FILLER_SENTENCE.test(sentence))
     .flatMap((sentence) => hardSplit(sentence));
+}
+
+/**
+ * Picks the highest-value facts from a pool while keeping them in the order
+ * they were spoken (so timestamps and narrative order stay sane).
+ */
+export function pickKeyPoints(pool: { text: string; order: number }[], limit: number): string[] {
+  const unique: { text: string; order: number }[] = [];
+  const seen = new Set<string>();
+  for (const item of pool) {
+    const key = item.text.toLowerCase().replace(/\s+/g, " ").trim();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(item);
+  }
+  return [...unique]
+    .sort((a, b) => {
+      const diff = scoreSentence(b.text) - scoreSentence(a.text);
+      return diff !== 0 ? diff : a.order - b.order;
+    })
+    .slice(0, limit)
+    .sort((a, b) => a.order - b.order)
+    .map((item) => item.text);
 }
 
 function titleCase(value: string): string {
@@ -138,6 +197,7 @@ export function clusterOutline(
       chapterCounts.set(mention.chapterIdx, (chapterCounts.get(mention.chapterIdx) ?? 0) + 1);
     }
     const homeChapter = [...chapterCounts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    if (homeChapter === undefined || !chapterSubtopics[homeChapter]) continue;
 
     const sorted = [...mentions].sort((a, b) => blocks[a.blockIdx].start - blocks[b.blockIdx].start);
     const chapterTitle = chapters[homeChapter]?.title ?? "";
@@ -147,17 +207,19 @@ export function clusterOutline(
       gist: gistFor(blocks[mention.blockIdx], chapterTitle, index === 0),
     }));
 
-    const keyPoints: string[] = [];
+    // Collect every candidate sentence from this entity's mentions, then keep
+    // the fact-richest ones (not just whichever was spoken first).
+    const pool: { text: string; order: number }[] = [];
+    let order = 0;
     for (const mention of sorted) {
-      for (const sentence of splitSentences(blocks[mention.blockIdx].text)) {
+      for (const sentence of candidateSentences(blocks[mention.blockIdx].text)) {
         const key = sentence.toLowerCase().replace(/\s+/g, " ").trim();
         if (usedPoints.has(key)) continue;
         usedPoints.add(key);
-        keyPoints.push(sentence);
-        if (keyPoints.length >= keyPointLimit) break;
+        pool.push({ text: sentence, order: order++ });
       }
-      if (keyPoints.length >= keyPointLimit) break;
     }
+    const keyPoints = pickKeyPoints(pool, keyPointLimit);
     if (!keyPoints.length) continue;
 
     const times = sorted.map((mention) => blocks[mention.blockIdx].start);

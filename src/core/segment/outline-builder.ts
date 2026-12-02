@@ -1,6 +1,6 @@
 import type { Chapter, Depth, EmbeddedBlock } from "../types";
 import { extractEntities } from "./entities";
-import { clusterOutline, type DraftChapter } from "./cluster";
+import { clusterOutline, candidateSentences, pickKeyPoints, type DraftChapter } from "./cluster";
 import { chaptersFromYouTube, textTiling, timeChapters } from "./texttiling";
 
 const DEPTH_SETTINGS: Record<
@@ -41,19 +41,23 @@ function fallbackChapters(chapters: Chapter[], blocks: EmbeddedBlock[], depth: D
     const inside = blocks.filter(
       (block) => block.start >= chapter.start_time && block.start < chapter.end_time,
     );
-    const subtopics = inside.slice(0, settings.maxSubtopics).map((block, i) => ({
-      title: `Part ${i + 1}`,
-      timeRange: [block.start, block.end] as [number, number],
-      keyPoints: block.text.split(/(?<=[.!?])\s+/).slice(0, settings.keyPoints),
-      allMentions: [{ t: block.start, gist: "mention" }],
-    }));
+    const subtopics = inside.slice(0, settings.maxSubtopics).map((block, i) => {
+      const pool = candidateSentences(block.text).map((text, order) => ({ text, order }));
+      const keyPoints = pickKeyPoints(pool, settings.keyPoints);
+      return {
+        title: `Part ${i + 1}`,
+        timeRange: [block.start, block.end] as [number, number],
+        keyPoints,
+        allMentions: [{ t: block.start, gist: "mention" }],
+      };
+    }).filter((subtopic) => subtopic.keyPoints.length > 0);
 
     return {
       chapter: chapter.title || `Section ${index + 1}`,
       timeRange: [chapter.start_time, chapter.end_time] as [number, number],
       subtopics,
     };
-  });
+  }).filter((chapter) => chapter.subtopics.length > 0);
 }
 
 export function buildOutline(

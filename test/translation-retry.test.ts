@@ -136,7 +136,7 @@ describe("translation retry", () => {
     const longWrong = SPANISH.repeat(40);
     responder = () => longWrong;
 
-    const bigText = Array.from({ length: 12900 }, () => "palabra").join(" ");
+    const bigText = Array.from({ length: 12500 }, () => "palabra").join(" ");
     const result = await formatMasterpack({
       config: makeConfig(),
       masterpack: makeMasterpack(),
