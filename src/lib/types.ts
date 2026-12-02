@@ -31,6 +31,16 @@ export interface PdfOptions {
   style: NotesStyle;
   coverTitle: string;
   author: string;
+  /** Subject of the lecture, e.g. "Modern Indian History". */
+  subject?: string;
+  /** Target level, e.g. "college-exam". */
+  level?: string;
+  /** Requested output format, e.g. "summary", "cheatsheet". */
+  outputFormat?: string;
+  /** Merge repeated concepts into one line. */
+  mergeRepetitions?: boolean;
+  /** Drop conversational fluff, intros and outros. */
+  excludeFluff?: boolean;
 }
 
 export const DEFAULT_OPTIONS: PdfOptions = {
@@ -44,6 +54,11 @@ export const DEFAULT_OPTIONS: PdfOptions = {
   style: "notes",
   coverTitle: "",
   author: "",
+  subject: "",
+  level: "",
+  outputFormat: "",
+  mergeRepetitions: true,
+  excludeFluff: true,
 };
 
 export interface TranscriptSegment {

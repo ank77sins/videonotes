@@ -161,7 +161,11 @@ function cover(doc: PDFKit.PDFDocument, fonts: RegisteredFonts, input: RenderInp
   const facts: [string, string][] = [];
   if (meta.durationSeconds) facts.push(["Duration", formatTimestamp(meta.durationSeconds)]);
   if (notes.sections.length) facts.push(["Sections", String(notes.sections.length)]);
-  if (options.audience) facts.push(["Audience", options.audience]);
+  if (options.subject?.trim()) facts.push(["Subject", options.subject.trim()]);
+  if (options.level?.trim()) facts.push(["Level", options.level.trim()]);
+  if (options.audience?.trim() && !/^SUBJECT:/i.test(options.audience)) {
+    facts.push(["Audience", options.audience]);
+  }
   facts.push(["Language", options.language]);
   facts.push(["Source", input.usedAi ? "AI-structured from the transcript" : "Offline extractive"]);
 

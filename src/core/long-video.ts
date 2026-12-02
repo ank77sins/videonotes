@@ -9,7 +9,6 @@ import { buildMasterpack, masterpackToText } from "./emit/masterpack";
 import { fitMasterpackToBudget, MASTERPACK_TOKEN_BUDGET } from "./chunk-fit";
 import { resolveThreads } from "./config/cpu-guard";
 import { splitByTime, chaptersForWindow, type TimeWindow } from "./chunk-split";
-import { formatTimestamp } from "../lib/youtube/url";
 
 export interface ProducedPart {
   window: TimeWindow;
@@ -19,9 +18,8 @@ export interface ProducedPart {
 
 export function combineProse(parts: ProducedPart[], video: FetchedVideo): string {
   const lines: string[] = [`# ${video.title}`];
-  parts.forEach((part, index) => {
+  parts.forEach((part) => {
     const body = part.prose.trim().replace(/^#{1,6}\s+.*\n+/, "").trim();
-    lines.push(`## Part ${index + 1} — ${formatTimestamp(part.window.start)}–${formatTimestamp(part.window.end)}`);
     if (body) lines.push(body);
   });
   return `${lines.join("\n\n")}\n`;

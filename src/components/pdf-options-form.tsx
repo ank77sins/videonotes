@@ -82,11 +82,15 @@ export function PdfOptionsForm({
   const isFormValid = subject.trim() !== "" && level.trim() !== "" && outputFormat.trim() !== "";
 
   const handleGenerate = () => {
-    const wizardData = `SUBJECT: ${subject} | LEVEL: ${level} | FORMAT: ${outputFormat} | RULES: ${mergeRepetitions ? 'Merge Repetitions' : ''}, ${excludeFluff ? 'Exclude Fluff' : ''}`;
     onGenerate({
-        ...options,
-        audience: wizardData, 
-        style: outputFormat === "cheatsheet" ? "study-guide" : options.style
+      ...options,
+      audience: "",
+      subject: subject.trim(),
+      level: level.trim(),
+      outputFormat: outputFormat.trim(),
+      mergeRepetitions,
+      excludeFluff,
+      style: outputFormat === "cheatsheet" ? "study-guide" : options.style,
     });
   };
 

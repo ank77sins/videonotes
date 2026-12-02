@@ -116,7 +116,7 @@ describe("combine helpers", () => {
     expect(combined.compression.originalChars).toBe(2000);
   });
 
-  test("combineProse produces one document with part headers", () => {
+  test("combineProse merges parts without synthetic part headings", () => {
     const prose = combineProse(
       [
         { window: { start: 0, end: 300, segments: [] }, prose: "# A\n\nbody a", masterpack: fakeMp("A") },
@@ -124,8 +124,8 @@ describe("combine helpers", () => {
       ],
       makeVideo(600),
     );
-    expect(prose).toContain("## Part 1");
-    expect(prose).toContain("## Part 2");
+    expect(prose).not.toContain("## Part");
+    expect(prose).toContain("body a");
     expect(prose).toContain("body b");
   });
 });

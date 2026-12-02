@@ -55,6 +55,33 @@ function titleCase(value: string): string {
     .join(" ");
 }
 
+function isYearToken(value: string): boolean {
+  return /^\d{4}$/.test(value.trim()) || /\b(?:1[0-9]{3}|20[0-9]{2})\b/.test(value);
+}
+
+/**
+ * Builds a chapter title from its subtopics without ever gluing two unrelated
+ * words together ("Proper & Voice"). Prefers a multi-word entity and appends
+ * the year found in the chapter, e.g. "Regulating Act 1773".
+ */
+function deriveChapterTitle(subtopics: DraftSubtopic[], index: number): string {
+  const titles = subtopics.map((subtopic) => subtopic.title.trim()).filter(Boolean);
+  if (!titles.length) return `Section ${index + 1}`;
+
+  const nameTitle =
+    titles.find((title) => !isYearToken(title) && title.split(/\s+/).length >= 2) ??
+    titles.find((title) => !isYearToken(title)) ??
+    titles[0];
+
+  const year = titles
+    .map((title) => /\b(1[0-9]{3}|20[0-9]{2})\b/.exec(title)?.[1])
+    .find((value): value is string => Boolean(value));
+
+  let title = titleCase(nameTitle);
+  if (year && !title.includes(year)) title = `${title} ${year}`;
+  return title;
+}
+
 function chapterIndexFor(time: number, chapters: Chapter[]): number {
   for (let i = 0; i < chapters.length; i++) {
     if (time >= chapters[i].start_time && time < chapters[i].end_time) return i;
@@ -152,8 +179,7 @@ export function clusterOutline(
 
     let title = chapter.title.trim();
     if (!title) {
-      const top = subtopics.slice(0, 2).map((subtopic) => subtopic.title);
-      title = top.length ? top.join(" & ") : `Section ${index + 1}`;
+      title = deriveChapterTitle(subtopics, index);
     }
 
     return {

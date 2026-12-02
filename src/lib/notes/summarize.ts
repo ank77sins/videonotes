@@ -104,6 +104,28 @@ function readerInstruction(spec: AudienceSpec): string {
   return parts.join(" ");
 }
 
+/**
+ * Builds the audience fields passed to the formatting prompt. Explicit wizard
+ * fields win; the legacy packed `audience` string is only a fallback.
+ */
+function promptFields(options: PdfOptions): {
+  subject?: string;
+  level?: string;
+  format?: string;
+  rules?: string;
+} {
+  const spec = parseAudience(options.audience);
+  const subject = options.subject?.trim() || spec.subject || undefined;
+  const level = options.level?.trim() || spec.level || undefined;
+  const format = options.outputFormat?.trim() || (spec.subject ? spec.format : undefined);
+  const merge = options.mergeRepetitions ?? spec.mergeRepetitions;
+  const exclude = options.excludeFluff ?? spec.excludeFluff;
+  const rules = [merge ? "Merge repetitions" : "", exclude ? "Exclude fluff" : ""]
+    .filter(Boolean)
+    .join(", ");
+  return { subject, level, format, rules: rules || undefined };
+}
+
 function formatInstruction(spec: AudienceSpec): string {
   switch (spec.format) {
     case "flashcards":
@@ -688,6 +710,7 @@ export async function buildNotes(
   try {
     let languageMismatch = false;
     let mismatchLang = "";
+    const prompt = promptFields(options);
     if (chunkedLocal) {
       const parts = chunkedLocal.parts;
       resetApiCallCount(parts.length);
@@ -701,6 +724,7 @@ export async function buildNotes(
           depth,
           targetLang,
           chunkIndex: i,
+          ...prompt,
         });
         if (result.languageMismatch) {
           languageMismatch = true;
@@ -727,6 +751,7 @@ export async function buildNotes(
       text: local!.text,
       depth,
       targetLang,
+      ...prompt,
     });
     onProgress?.("Laying out the document", 98);
     const notes = masterpackToNotes(baseMasterpack, result.prose);

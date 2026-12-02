@@ -7,6 +7,7 @@ import { preflightTokens, type PreflightResult } from "./token-preflight";
 import { countTokens } from "../tokens";
 import { estimateCost, recordCost } from "./cost";
 import { buildMasterPrompt } from "../prompts/master-prompt";
+import { cleanProseMarkdown } from "../notes/prose-cleaner";
 import { getDepthTier } from "../config/depth-tiers";
 import { detectLanguageWithConfidence, normalizeLang } from "../fetch/language-detect";
 import { DETECTABLE_LANGUAGES, resolveTargetLanguage } from "../config/languages";
@@ -149,6 +150,38 @@ export interface FormatOptions {
   onLog?: (message: string) => void;
   /** Re-ask the model once when it answers in the wrong language. Default true. */
   enforceTranslation?: boolean;
+  /** Subject of the lecture, e.g. "Modern Indian History". */
+  subject?: string;
+  /** Target level, e.g. "college-exam". */
+  level?: string;
+  /** Requested output format, e.g. "summary". */
+  format?: string;
+  /** Extra processing rules the user asked for. */
+  rules?: string;
+}
+
+const NON_LATIN_SCRIPT =
+  /[\u0400-\u04FF\u0590-\u05FF\u0600-\u06FF\u0900-\u097F\u0980-\u09FF\u0A00-\u0A7F\u0A80-\u0AFF\u0B00-\u0B7F\u0B80-\u0BFF\u0C00-\u0C7F\u0C80-\u0CFF\u0D00-\u0D7F\u0E00-\u0E7F\u0E80-\u0EFF\u1000-\u109F\u10A0-\u10FF\u1100-\u11FF\u1780-\u17FF\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]/g;
+
+/** Languages written with the Latin alphabet: any other script in the output is residue. */
+const LATIN_TARGET_LANGS = new Set([
+  "en", "es", "fr", "de", "pt", "it", "nl", "id", "ms", "tr", "vi", "pl",
+  "ro", "cs", "sv", "da", "no", "fi", "hu", "hr", "sk", "sl", "et", "lv",
+  "lt", "sw", "tl", "fil", "af", "ca", "gl", "eu", "cy", "ga", "is", "sq",
+  "az", "uz", "ha", "yo", "ig", "zu",
+]);
+
+export function foreignScriptCount(text: string): number {
+  return (text.match(NON_LATIN_SCRIPT) ?? []).length;
+}
+
+/** Joins every markdown heading so language detection also covers headings. */
+export function headingSample(text: string): string {
+  return text
+    .split("\n")
+    .filter((line) => /^\s*#{1,6}\s+/.test(line))
+    .map((line) => line.replace(/^\s*#{1,6}\s+/, ""))
+    .join(" ");
 }
 
 export interface FormatResult {
@@ -182,6 +215,10 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
     title: masterpack.title,
     sourceCaptionType: masterpack.sourceCaptionType,
     contentFlags: masterpack.contentFlags,
+    subject: options.subject,
+    level: options.level,
+    format: options.format,
+    rules: options.rules,
   });
 
   // The hard cap covers the whole request: system prompt + masterpack.
@@ -248,8 +285,15 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
 
         const isWrongLanguage = (text: string): { wrong: boolean; lang: string } => {
           if (!targetDetectable || targetBase === "und") return { wrong: false, lang: "und" };
-          const g = detectLanguageWithConfidence(text.slice(0, 800));
-          const wrong = normalizeLang(g.lang) !== targetBase && g.confidence >= 0.45;
+          // Headings are where untranslated source-script text usually survives,
+          // so include them in the sample and scan the whole document for
+          // foreign-script residue instead of only the first 800 characters.
+          const sample = `${headingSample(text)} ${text}`.slice(0, 4000);
+          const g = detectLanguageWithConfidence(sample);
+          let wrong = normalizeLang(g.lang) !== targetBase && g.confidence >= 0.45;
+          if (!wrong && LATIN_TARGET_LANGS.has(targetBase) && foreignScriptCount(text) >= 3) {
+            wrong = true;
+          }
           return { wrong, lang: g.lang };
         };
 
@@ -265,7 +309,8 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
           const excerpt = prose.slice(0, 4000);
           const instruction =
             `Your previous answer was not fully in ${targetLabel}. Rewrite the ENTIRE notes in ${targetLabel}. ` +
-            `Translate every sentence; do not transliterate. Keep the same structure and timestamps.`;
+            `Translate every sentence and every heading; do not transliterate and do not leave source-script words. ` +
+            `Keep the same structure and timestamps.`;
           const retryTokens = requestTokens + countTokens(excerpt) + countTokens(instruction);
           if (retryTokens > MAX_INPUT_TOKENS_PER_CALL) {
             options.onLog?.(
@@ -309,9 +354,10 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
 
         const totalCostUsd = costUsd + retryCostUsd;
         const totalOutputTokens = outputTokens + retryOutputTokens;
+        const cleanedProse = cleanProseMarkdown(finalProse);
 
         const result: FormatResult = {
-          prose: finalProse,
+          prose: cleanedProse,
           tokens: requestTokens,
           model: llm.model ?? "default",
           provider: llm.provider,
