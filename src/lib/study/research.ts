@@ -1,6 +1,14 @@
 import { countTokens } from "@/core/tokens";
-import { isCitationLike, webSearch, type SearchFn } from "@/core/search/provider";
-import type { StudyBrief } from "../types";
+import {
+  duckDuckGoWebSearch,
+  fetchWikipediaArticles,
+  isCitationLike,
+  wikipediaSearch,
+  type SearchFn,
+  type WikiArticle,
+} from "@/core/search/provider";
+import type { LlmConfig, StudyBrief } from "../types";
+import { resolveWikiArticles } from "./wiki-articles";
 
 export interface ResearchResult {
   facts: string;
@@ -10,7 +18,14 @@ export interface ResearchResult {
 export interface ResearchOptions {
   maxQueries?: number;
   maxTokens?: number;
+  /** Wikipedia search used when the resolved articles are too thin. */
   search?: SearchFn;
+  /** Last-resort general web search. */
+  web?: SearchFn;
+  /** Article reader (injectable for tests). */
+  readArticles?: (titles: string[], signal?: AbortSignal) => Promise<WikiArticle[]>;
+  /** LLM used once to name the canonical articles. */
+  llm?: LlmConfig;
   signal?: AbortSignal;
 }
 
@@ -19,6 +34,8 @@ const DEFAULT_MAX_TOKENS = 900;
 const SEARCH_TIMEOUT_MS = 8000;
 const MAX_LINES_PER_QUERY = 2;
 const MAX_SNIPPET_CHARS = 420;
+const MAX_ARTICLE_CHARS = 600;
+const MIN_FACTS_CHARS = 200;
 
 const STOPWORDS = new Set([
   "the", "and", "for", "with", "from", "about", "into", "over", "this", "that",
@@ -34,13 +51,13 @@ function queryKeywords(query: string): string[] {
     .filter((word) => word.length >= 4 && !STOPWORDS.has(word));
 }
 
-/** Keeps the first ~420 chars of a snippet without cutting mid-word. */
-function clipSnippet(snippet: string): string {
-  const clean = snippet.replace(/\s+/g, " ").trim();
-  if (clean.length <= MAX_SNIPPET_CHARS) return clean;
-  const cut = clean.slice(0, MAX_SNIPPET_CHARS);
+/** Keeps the first `limit` chars of a snippet without cutting mid-word. */
+function clip(text: string, limit = MAX_SNIPPET_CHARS): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (clean.length <= limit) return clean;
+  const cut = clean.slice(0, limit);
   const lastSpace = cut.lastIndexOf(" ");
-  return (lastSpace > 200 ? cut.slice(0, lastSpace) : cut).trim() + "…";
+  return (lastSpace > limit / 2 ? cut.slice(0, lastSpace) : cut).trim() + "…";
 }
 
 /** True when the subject already names the region/era (e.g. "Indian Polity" + India). */
@@ -49,7 +66,7 @@ function mentions(subject: string, word: string): boolean {
   return needle.length >= 4 && subject.toLowerCase().includes(needle);
 }
 
-/** Builds the search queries from the brief so results match the reader's scope. */
+/** Builds fallback search queries from the brief so results match the reader's scope. */
 export function researchQueries(brief: StudyBrief, max = DEFAULT_MAX_QUERIES): string[] {
   const subject = brief.subject.trim();
   if (!subject) return [];
@@ -67,52 +84,117 @@ export function researchQueries(brief: StudyBrief, max = DEFAULT_MAX_QUERIES): s
   return [...new Set(queries.filter(Boolean))].slice(0, max);
 }
 
+interface Collector {
+  lines: string[];
+  sources: { title: string; url: string }[];
+  seen: Set<string>;
+  maxTokens: number;
+}
+
+function tryAdd(collector: Collector, title: string, snippet: string, url: string, source: string): boolean {
+  if (!snippet || isCitationLike(snippet)) return false;
+  const key = `${title}|${snippet.slice(0, 60)}`.toLowerCase();
+  if (collector.seen.has(key)) return false;
+  const line = `- [${source}] ${title}: ${snippet}`;
+  if (countTokens([...collector.lines, line].join("\n")) > collector.maxTokens) return false;
+  collector.seen.add(key);
+  collector.lines.push(line);
+  if (url && collector.sources.length < 6) collector.sources.push({ title, url });
+  return true;
+}
+
+/** Reads the resolved articles directly — the accurate path. */
+async function gatherFromArticles(
+  collector: Collector,
+  brief: StudyBrief,
+  options: ResearchOptions,
+  signal: AbortSignal,
+): Promise<void> {
+  const { articles } = await resolveWikiArticles(brief, options.llm);
+  const reader = options.readArticles ?? fetchWikipediaArticles;
+  const pages = await reader(articles, signal).catch(() => [] as WikiArticle[]);
+  for (const page of pages) {
+    tryAdd(collector, page.title, clip(page.extract, MAX_ARTICLE_CHARS), page.url, "wikipedia");
+  }
+}
+
+/** Keyword search over Wikipedia using the reader's focus terms. */
+async function gatherFromSearch(
+  collector: Collector,
+  brief: StudyBrief,
+  options: ResearchOptions,
+  signal: AbortSignal,
+): Promise<void> {
+  const search = options.search ?? wikipediaSearch;
+  const queries = researchQueries(brief, options.maxQueries ?? DEFAULT_MAX_QUERIES);
+  if (!queries.length) return;
+  const settled = await Promise.allSettled(queries.map((query) => search(query, signal)));
+  for (let index = 0; index < settled.length; index++) {
+    const outcome = settled[index];
+    if (outcome.status !== "fulfilled") continue;
+    const keywords = queryKeywords(queries[index]);
+    let used = 0;
+    for (const result of outcome.value) {
+      if (used >= MAX_LINES_PER_QUERY) break;
+      const text = clip(result.snippet);
+      const haystack = `${result.title} ${text}`.toLowerCase();
+      if (keywords.length && !keywords.some((word) => haystack.includes(word.slice(0, 5)))) continue;
+      if (tryAdd(collector, result.title, text, result.url, result.source)) used++;
+    }
+  }
+}
+
+/** Last resort: general web results. */
+async function gatherFromWeb(
+  collector: Collector,
+  brief: StudyBrief,
+  options: ResearchOptions,
+  signal: AbortSignal,
+): Promise<void> {
+  const web = options.web ?? duckDuckGoWebSearch;
+  const queries = researchQueries(brief, 2);
+  if (!queries.length) return;
+  const settled = await Promise.allSettled(queries.map((query) => web(query, signal)));
+  for (let index = 0; index < settled.length; index++) {
+    const outcome = settled[index];
+    if (outcome.status !== "fulfilled") continue;
+    const keywords = queryKeywords(queries[index]);
+    let used = 0;
+    for (const result of outcome.value) {
+      if (used >= MAX_LINES_PER_QUERY) break;
+      const text = clip(result.snippet);
+      const haystack = `${result.title} ${text}`.toLowerCase();
+      if (keywords.length && !keywords.some((word) => haystack.includes(word.slice(0, 5)))) continue;
+      if (tryAdd(collector, result.title, text, result.url, "web")) used++;
+    }
+  }
+}
+
 /**
- * Gathers a compact subject brief from Wikipedia (primary) and DuckDuckGo
- * (fallback). Never throws: a failed lookup simply yields no facts.
+ * Gathers a compact, accurate subject brief: read the resolved Wikipedia
+ * articles first, fall back to Wikipedia search, then DuckDuckGo as a last
+ * resort. Never throws — a failed lookup simply yields fewer facts.
  */
 export async function researchSubject(
   brief: StudyBrief,
   options: ResearchOptions = {},
 ): Promise<ResearchResult> {
-  const maxTokens = options.maxTokens ?? DEFAULT_MAX_TOKENS;
-  const search = options.search ?? webSearch;
-  const queries = researchQueries(brief, options.maxQueries ?? DEFAULT_MAX_QUERIES);
-  if (!queries.length) return { facts: "", sources: [] };
+  const collector: Collector = {
+    lines: [],
+    sources: [],
+    seen: new Set(),
+    maxTokens: options.maxTokens ?? DEFAULT_MAX_TOKENS,
+  };
+  if (!brief.subject.trim()) return { facts: "", sources: [] };
 
   try {
     const signal = options.signal ?? AbortSignal.timeout(SEARCH_TIMEOUT_MS);
-    const settled = await Promise.allSettled(queries.map((query) => search(query, signal)));
-    const lines: string[] = [];
-    const sources: { title: string; url: string }[] = [];
-    const seen = new Set<string>();
-    for (let index = 0; index < settled.length; index++) {
-      const outcome = settled[index];
-      if (outcome.status !== "fulfilled") continue;
-      const query = queries[index];
-      const keywords = queryKeywords(query);
-      const checkRelevance = /[a-z]/i.test(query);
-      let used = 0;
-      for (const result of outcome.value) {
-        if (used >= MAX_LINES_PER_QUERY) break;
-        const snippet = clipSnippet(result.snippet);
-        if (!snippet || isCitationLike(snippet)) continue;
-        if (checkRelevance && !keywords.some((word) => `${result.title} ${snippet}`.toLowerCase().includes(word.slice(0, 5)))) {
-          continue;
-        }
-        const key = `${result.title}|${snippet.slice(0, 60)}`.toLowerCase();
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const line = `- [${result.source}] ${result.title}: ${snippet}`;
-        const candidate = [...lines, line].join("\n");
-        if (countTokens(candidate) > maxTokens) continue;
-        lines.push(line);
-        used++;
-        if (result.url && sources.length < 6) sources.push({ title: result.title, url: result.url });
-      }
-    }
-    return { facts: lines.join("\n"), sources };
+    await gatherFromArticles(collector, brief, options, signal);
+    const articleChars = collector.lines.join("\n").length;
+    if (articleChars < MIN_FACTS_CHARS) await gatherFromSearch(collector, brief, options, signal);
+    if (!collector.lines.length) await gatherFromWeb(collector, brief, options, signal);
+    return { facts: collector.lines.join("\n"), sources: collector.sources };
   } catch {
-    return { facts: "", sources: [] };
+    return { facts: collector.lines.join("\n"), sources: collector.sources };
   }
 }

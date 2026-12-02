@@ -177,7 +177,7 @@ export function StudyBriefWizard({
       const res = await fetch("/api/study/research", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ brief: currentBrief() }),
+        body: JSON.stringify({ brief: currentBrief(), llm }),
       });
       const data = (await res.json()) as { ok?: boolean; facts?: string; sources?: { title: string; url: string }[]; error?: string };
       if (!res.ok || !data.ok) {
@@ -402,8 +402,9 @@ export function StudyBriefWizard({
             <h3 className="text-base font-semibold">Subject research</h3>
           </div>
           <p className="text-sm text-muted-foreground">
-            We look up “{subject}” on Wikipedia and DuckDuckGo so names and dates are correct. This is
-            used only to fix the notes, never to pad them. The brief is deleted after your PDF is made.
+            We read the matching Wikipedia articles so names and dates are correct, with a web
+            fallback when nothing fits. This is used only to fix the notes, never to pad them. The
+            brief is deleted after your PDF is made.
           </p>
           <Button onClick={runResearch} disabled={researching} type="button" className="gap-2">
             {researching ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Search className="size-4" aria-hidden />}

@@ -86,6 +86,101 @@ export async function wikipediaSearch(query: string, signal?: AbortSignal): Prom
   });
 }
 
+export interface WikiArticle {
+  title: string;
+  extract: string;
+  url: string;
+}
+
+/**
+ * Reads the lead section of several Wikipedia articles in a single request.
+ * This is the accurate path: we name the right articles, then read them,
+ * instead of trusting keyword search to land on the right page.
+ */
+export async function fetchWikipediaArticles(
+  titles: string[],
+  signal?: AbortSignal,
+): Promise<WikiArticle[]> {
+  const cleaned = [...new Set(titles.map((title) => title.trim()).filter(Boolean))].slice(0, 8);
+  if (!cleaned.length) return [];
+  const url =
+    "https://en.wikipedia.org/w/api.php?action=query&format=json&prop=extracts" +
+    "&exintro=1&explaintext=1&redirects=1&titles=" +
+    encodeURIComponent(cleaned.join("|"));
+  try {
+    const res = await fetch(url, {
+      signal: signal ?? AbortSignal.timeout(TIMEOUT_MS),
+      headers: { "User-Agent": WIKI_UA },
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      query?: {
+        pages?: Record<string, { title?: string; extract?: string; missing?: string; pageid?: number }>;
+      };
+    };
+    const pages = Object.values(data.query?.pages ?? {});
+    return pages
+      .filter((page) => !page.missing && page.extract && page.extract.trim().length > 40)
+      .map((page) => ({
+        title: page.title ?? "",
+        extract: stripHtml(page.extract ?? ""),
+        url: page.pageid
+          ? `https://en.wikipedia.org/?curid=${page.pageid}`
+          : `https://en.wikipedia.org/wiki/${encodeURIComponent((page.title ?? "").replace(/ /g, "_"))}`,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function decodeDuckUrl(href: string): string {
+  const match = href.match(/[?&]uddg=([^&]+)/);
+  if (match) {
+    try {
+      return decodeURIComponent(match[1]);
+    } catch {
+      return href;
+    }
+  }
+  return href.startsWith("//") ? `https:${href}` : href;
+}
+
+/**
+ * Keyless DuckDuckGo HTML results — last-resort general web fallback.
+ * Never throws; a failed fetch simply yields no results.
+ */
+export async function duckDuckGoWebSearch(query: string, signal?: AbortSignal): Promise<SearchResult[]> {
+  try {
+    const res = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, {
+      signal: signal ?? AbortSignal.timeout(TIMEOUT_MS),
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122 Safari/537.36",
+      },
+    });
+    if (!res.ok) return [];
+    const html = await res.text();
+    const linkRe = /<a[^>]+class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g;
+    const snippetRe = /<a[^>]+class="result__snippet"[^>]*>([\s\S]*?)<\/a>/g;
+    const titles: { title: string; url: string }[] = [];
+    const snippets: string[] = [];
+    for (const match of html.matchAll(linkRe)) {
+      titles.push({ url: decodeDuckUrl(match[1]), title: stripHtml(match[2]) });
+    }
+    for (const match of html.matchAll(snippetRe)) {
+      snippets.push(stripHtml(match[1]));
+    }
+    return titles.slice(0, 6).map((item, index) => ({
+      title: item.title,
+      snippet: snippets[index] ?? "",
+      url: item.url,
+      source: "duckduckgo" as const,
+    }));
+  } catch {
+    return [];
+  }
+}
+
 /** Keyless DuckDuckGo Instant Answer API — general fallback. */
 export async function duckDuckGoSearch(query: string, signal?: AbortSignal): Promise<SearchResult[]> {
   const url =
