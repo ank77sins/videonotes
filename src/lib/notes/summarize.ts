@@ -8,6 +8,8 @@ import { probeModels } from "@/lib/llm/health";
 import { formatMasterpack, resetApiCallCount, reviewChunk } from "@/core/api/inferbase-client";
 import { chunkReviewText, reviewNotes } from "@/core/notes/review";
 import { notesToReviewText } from "@/core/notes/notes-text";
+import { gatherEvidence } from "@/core/search/fact-check";
+import { isSearchEnabled } from "@/core/search/provider";
 import type { Config } from "@/core/config/defaults";
 import { shouldChunk, autoScaleChunkMinutes, combineProse, combineMasterpacks, type ProducedPart } from "@/core/long-video";
 import { masterpackToNotes } from "@/core/notes-adapter";
@@ -620,19 +622,23 @@ async function applyReview(
 ): Promise<NotesDocument> {
   if (!opts.enabled) return notes;
   try {
-    const chunks = chunkReviewText(notesToReviewText(notes));
+    const searchOn = isSearchEnabled();
+    const maxInputTokens = searchOn ? 9000 : 12000;
+    const chunks = chunkReviewText(notesToReviewText(notes), maxInputTokens);
     if (!chunks.length) return notes;
     resetApiCallCount(chunks.length);
     return await reviewNotes(notes, {
       title: opts.title,
       targetLang: opts.targetLang,
       depth: opts.depth,
+      maxInputTokens,
+      evidenceForChunk: searchOn ? ({ text }) => gatherEvidence(text) : undefined,
       onProgress: (index, total) =>
         opts.onProgress?.(
-          `Reviewing & fact-checking (${index + 1}/${total})`,
+          `${searchOn ? "Reviewing & fact-checking on the web" : "Reviewing & fact-checking"} (${index + 1}/${total})`,
           Math.round(88 + ((index + 1) / total) * 4),
         ),
-      runChunk: async ({ text, index }) => {
+      runChunk: async ({ text, index, evidence }) => {
         const result = await reviewChunk({
           config: opts.config,
           text,
@@ -641,6 +647,7 @@ async function applyReview(
           title: opts.title,
           targetLang: opts.targetLang,
           depth: opts.depth,
+          evidence,
         });
         return result.text;
       },

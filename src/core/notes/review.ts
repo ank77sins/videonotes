@@ -26,6 +26,7 @@ WHAT TO FIX
    > ★ Exam tip: <one crisp, exam-relevant fact or memory hook>
    Add at most one exam tip per topic, and only when it adds real value. Never repeat a fact already in the bullets.
 5. CONSISTENCY: make headings clear topic names; remove duplicated bullets; keep every heading and timestamp.
+6. WEB EVIDENCE: when an EVIDENCE block is supplied, use it to confirm or correct facts. If evidence contradicts a bullet, fix the bullet. If a fact cannot be confirmed by the evidence and you are unsure, keep it but append " [verify]".
 
 HARD RULES
 - Return the SAME Markdown structure: "# title", "## topic [m:ss]", paragraphs, "- bullets", "1. steps", "> ★ Exam tip: ...", "| tables |", "### subheading", "## Key takeaways".
@@ -38,6 +39,8 @@ export interface ReviewChunkInput {
   text: string;
   index: number;
   total: number;
+  /** Web evidence gathered for this chunk, when web verification is on. */
+  evidence?: string;
 }
 
 export type ReviewRunner = (input: ReviewChunkInput) => Promise<string>;
@@ -47,13 +50,17 @@ export interface ReviewOptions {
   targetLang: string;
   depth: string;
   runChunk: ReviewRunner;
-  /** Token ceiling per review request (default 12000, under the 14000 hard cap). */
+  /** Optional web-evidence gatherer; when set, web verification is active. */
+  evidenceForChunk?: (input: ReviewChunkInput) => Promise<string | undefined> | string | undefined;
+  /** Token ceiling per review request (default 12000, or 9000 with web evidence). */
   maxInputTokens?: number;
   onProgress?: (index: number, total: number) => void;
   onLog?: (message: string) => void;
 }
 
 const DEFAULT_MAX_INPUT_TOKENS = 12000;
+/** Leaves room for the evidence block inside the 14000 hard cap. */
+const DEFAULT_MAX_INPUT_TOKENS_WITH_EVIDENCE = 9000;
 
 /** Splits the review text on "## " topic boundaries, then on lines if a topic is huge. */
 export function chunkReviewText(text: string, maxTokens = DEFAULT_MAX_INPUT_TOKENS): string[] {
@@ -122,7 +129,9 @@ function mergeSections(parts: NotesSection[][]): NotesSection[] {
  * lost to the review step.
  */
 export async function reviewNotes(notes: NotesDocument, options: ReviewOptions): Promise<NotesDocument> {
-  const maxInputTokens = options.maxInputTokens ?? DEFAULT_MAX_INPUT_TOKENS;
+  const maxInputTokens =
+    options.maxInputTokens ??
+    (options.evidenceForChunk ? DEFAULT_MAX_INPUT_TOKENS_WITH_EVIDENCE : DEFAULT_MAX_INPUT_TOKENS);
   const source = notesToReviewText(notes);
   const chunks = chunkReviewText(source, maxInputTokens);
 
@@ -132,12 +141,31 @@ export async function reviewNotes(notes: NotesDocument, options: ReviewOptions):
   const takeaways: string[] = [];
   let summary = notes.summary;
   let failures = 0;
+  let evidenceUsed = 0;
 
   for (let index = 0; index < chunks.length; index++) {
     options.onProgress?.(index, chunks.length);
     let text = chunks[index];
+    const input: ReviewChunkInput = { text, index, total: chunks.length };
+
+    if (options.evidenceForChunk) {
+      try {
+        const evidence = await options.evidenceForChunk(input);
+        if (evidence && evidence.trim()) {
+          input.evidence = evidence;
+          evidenceUsed++;
+        }
+      } catch (error) {
+        options.onLog?.(
+          `[REVIEW] Web evidence for part ${index + 1}/${chunks.length} unavailable (${
+            error instanceof Error ? error.message.slice(0, 100) : "error"
+          }); using AI knowledge only.`,
+        );
+      }
+    }
+
     try {
-      const result = await options.runChunk({ text, index, total: chunks.length });
+      const result = await options.runChunk(input);
       if (result.trim()) text = result;
     } catch (error) {
       failures++;
@@ -167,6 +195,7 @@ export async function reviewNotes(notes: NotesDocument, options: ReviewOptions):
     sections,
     keyTakeaways: takeaways.length ? takeaways.slice(0, 12) : notes.keyTakeaways,
     reviewed,
+    webVerified: evidenceUsed > 0 ? true : notes.webVerified,
     reviewWarning:
       failures > 0
         ? `${failures} of ${chunks.length} review part${chunks.length === 1 ? "" : "s"} could not be checked; those parts are shown as first written.`

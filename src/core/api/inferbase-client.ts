@@ -409,6 +409,8 @@ export interface ReviewChunkOptions {
   title: string;
   targetLang: string;
   depth: string;
+  /** Web evidence (Wikipedia/DuckDuckGo snippets) to verify facts against. */
+  evidence?: string;
   retries?: number;
   onRetry?: (attempt: number, waitMs: number, reason: string) => void;
   onLog?: (message: string) => void;
@@ -436,7 +438,12 @@ export async function reviewChunk(options: ReviewChunkOptions): Promise<ReviewCh
     `DOCUMENT LANGUAGE: keep the notes in ${targetLang}. Do not translate them.`,
     `DEPTH: ${depth}. Do not expand the document beyond this depth except for exam tips.`,
     `DOCUMENT TITLE: ${title}`,
-  ].join("\n");
+    options.evidence?.trim()
+      ? `EVIDENCE (live web search — use to confirm or correct facts; if it contradicts a bullet, fix the bullet; if a fact stays unconfirmed, append " [verify]"):\n${options.evidence.trim()}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   const systemTokens = countTokens(system);
   const textTokens = countTokens(text);

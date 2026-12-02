@@ -205,9 +205,11 @@ function cover(doc: PDFKit.PDFDocument, fonts: RegisteredFonts, input: RenderInp
   facts.push([
     "Source",
     input.usedAi
-      ? notes.reviewed
-        ? "AI-structured, reviewed & fact-checked"
-        : "AI-structured from the transcript"
+      ? notes.webVerified
+        ? "AI-structured, web-verified & reviewed"
+        : notes.reviewed
+          ? "AI-structured, reviewed & fact-checked"
+          : "AI-structured from the transcript"
       : "Offline extractive",
   ]);
 
@@ -240,10 +242,11 @@ function cover(doc: PDFKit.PDFDocument, fonts: RegisteredFonts, input: RenderInp
 
   if (notes.reviewed) {
     y += 8;
+    const label = notes.webVerified ? "✓ WEB-VERIFIED" : "✓ REVIEWED & CHECKED";
     doc.save();
     doc.roundedRect(PAGE.margin, y, 132, 24, 12).fill(COLORS.tealSoft);
     doc.restore();
-    writeText(doc, fonts, "✓ REVIEWED & CHECKED", {
+    writeText(doc, fonts, label, {
       x: PAGE.margin + 12,
       y: y + 7,
       width: 120,

@@ -118,6 +118,8 @@ export interface NotesDocument {
   languageWarning?: string;
   /** True once the AI review/fact-check pass has run. */
   reviewed?: boolean;
+  /** True when at least one review chunk was checked against live web evidence. */
+  webVerified?: boolean;
   /** Non-fatal problem encountered during review (kept notes are still usable). */
   reviewWarning?: string;
 }

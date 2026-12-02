@@ -125,6 +125,35 @@ describe("reviewNotes", () => {
     expect(reviewed.reviewWarning).toContain("could not be checked");
     expect(reviewed.sections[0].heading).toBe("Regulating Act 1773");
   });
+
+  test("passes web evidence to the runner and marks the document web-verified", async () => {
+    const notes = sampleNotes();
+    let seen = "";
+    const reviewed = await reviewNotes(notes, {
+      title: "Polity",
+      targetLang: "English",
+      depth: "standard",
+      evidenceForChunk: () => "EVIDENCE: The Regulating Act 1773 was passed in 1773.",
+      runChunk: async ({ text, evidence }) => {
+        seen = evidence ?? "";
+        return text;
+      },
+    });
+    expect(seen).toContain("Regulating Act 1773");
+    expect(reviewed.webVerified).toBe(true);
+  });
+
+  test("stays non-web-verified when no evidence is available", async () => {
+    const notes = sampleNotes();
+    const reviewed = await reviewNotes(notes, {
+      title: "Polity",
+      targetLang: "English",
+      depth: "standard",
+      evidenceForChunk: () => "",
+      runChunk: async ({ text }) => text,
+    });
+    expect(reviewed.webVerified).toBeUndefined();
+  });
 });
 
 describe("review prompt", () => {
@@ -133,5 +162,6 @@ describe("review prompt", () => {
     expect(REVIEW_PROMPT).toContain("FACTUAL ERRORS");
     expect(REVIEW_PROMPT).toContain("Exam tip");
     expect(REVIEW_PROMPT).toContain("[verify]");
+    expect(REVIEW_PROMPT).toContain("WEB EVIDENCE");
   });
 });
