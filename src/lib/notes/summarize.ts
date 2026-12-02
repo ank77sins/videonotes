@@ -12,6 +12,9 @@ import { gatherEvidence } from "@/core/search/fact-check";
 import { isSearchEnabled } from "@/core/search/provider";
 import type { Config } from "@/core/config/defaults";
 import { shouldChunk, autoScaleChunkMinutes, combineProse, combineMasterpacks, type ProducedPart } from "@/core/long-video";
+import { fitMasterpackToBudget, MASTERPACK_TOKEN_BUDGET } from "@/core/chunk-fit";
+import { countTokens } from "@/core/tokens";
+import { briefToPromptText, goalGuidance } from "@/lib/study/brief";
 import { masterpackToNotes } from "@/core/notes-adapter";
 import { detectLanguage } from "@/core/fetch/language-detect";
 import type { FetchedVideo } from "@/core/types";
@@ -118,17 +121,41 @@ function promptFields(options: PdfOptions): {
   level?: string;
   format?: string;
   rules?: string;
+  briefText?: string;
+  subjectKnowledge?: string;
 } {
   const spec = parseAudience(options.audience);
-  const subject = options.subject?.trim() || spec.subject || undefined;
-  const level = options.level?.trim() || spec.level || undefined;
-  const format = options.outputFormat?.trim() || (spec.subject ? spec.format : undefined);
+  const brief = options.studyBrief;
+  const subject = brief?.subject?.trim() || options.subject?.trim() || spec.subject || undefined;
+  const level = brief?.level?.trim() || options.level?.trim() || spec.level || undefined;
+  const format =
+    brief?.outputFormat || options.outputFormat?.trim() || (spec.subject ? spec.format : undefined);
   const merge = options.mergeRepetitions ?? spec.mergeRepetitions;
   const exclude = options.excludeFluff ?? spec.excludeFluff;
   const rules = [merge ? "Merge repetitions" : "", exclude ? "Exclude fluff" : ""]
     .filter(Boolean)
     .join(", ");
-  return { subject, level, format, rules: rules || undefined };
+  const briefText = brief
+    ? `${briefToPromptText(brief)} | ${goalGuidance(brief.goal)}`
+    : undefined;
+  const subjectKnowledge = brief?.wikiFacts?.trim() || undefined;
+  return { subject, level, format, rules: rules || undefined, briefText, subjectKnowledge };
+}
+
+/**
+ * Re-fits a masterpack so the reader brief and subject knowledge also fit
+ * inside the single-request hard cap.
+ */
+function fitForBrief<T extends { masterpack: Parameters<typeof fitMasterpackToBudget>[0]; text: string }>(
+  entry: T,
+  prompt: { briefText?: string; subjectKnowledge?: string },
+): T {
+  const extra = countTokens(`${prompt.briefText ?? ""}\n${prompt.subjectKnowledge ?? ""}`);
+  if (!extra) return entry;
+  const budget = Math.max(1000, MASTERPACK_TOKEN_BUDGET - extra);
+  if (countTokens(entry.text) <= budget) return entry;
+  const fitted = fitMasterpackToBudget(entry.masterpack, budget);
+  return { ...entry, masterpack: fitted.masterpack, text: fitted.text };
 }
 
 function formatInstruction(spec: AudienceSpec): string {
@@ -617,10 +644,17 @@ async function applyReview(
     targetLang: string;
     depth: string;
     enabled: boolean;
+    format?: string;
     onProgress?: (step: string, pct: number) => void;
   },
 ): Promise<NotesDocument> {
   if (!opts.enabled) return notes;
+  // Structured formats (quiz/flashcards) are rebuilt from a strict parser and
+  // cannot round-trip through the prose review pass, so keep them as written.
+  const format = (opts.format ?? "").toLowerCase();
+  if (format === "quiz" || format === "flashcards") {
+    return { ...notes, reviewed: false };
+  }
   try {
     const searchOn = isSearchEnabled();
     const maxInputTokens = searchOn ? 9000 : 12000;
@@ -778,10 +812,11 @@ export async function buildNotes(
       const produced: ProducedPart[] = [];
       for (let i = 0; i < parts.length; i++) {
         onProgress?.(`Formatting part ${i + 1}/${parts.length} (one API call each)`, Math.round(72 + (i / parts.length) * 24));
+        const part = fitForBrief({ masterpack: parts[i].masterpack, text: parts[i].text }, prompt);
         const result = await formatMasterpack({
           config,
-          masterpack: parts[i].masterpack,
-          text: parts[i].text,
+          masterpack: part.masterpack,
+          text: part.text,
           depth,
           targetLang,
           chunkIndex: i,
@@ -796,7 +831,7 @@ export async function buildNotes(
       onProgress?.("Laying out the document", 98);
       const prose = combineProse(produced, video);
       const combined = combineMasterpacks(produced, video, depth, targetLang);
-      const notes = masterpackToNotes(combined, prose);
+      const notes = masterpackToNotes(combined, prose, prompt.format);
       const section = slidesSection(slides);
       if (section) notes.sections.push(section);
       if (languageMismatch) {
@@ -809,22 +844,24 @@ export async function buildNotes(
         targetLang,
         depth,
         enabled: options.deepReview !== false,
+        format: prompt.format,
         onProgress,
       });
       return { notes: reviewed, usedAi: true };
     }
 
     onProgress?.("Formatting the masterpack (one API call)", 72);
+    const fittedBase = fitForBrief({ masterpack: baseMasterpack, text: local!.text }, prompt);
     const result = await formatMasterpack({
       config,
-      masterpack: baseMasterpack,
-      text: local!.text,
+      masterpack: fittedBase.masterpack,
+      text: fittedBase.text,
       depth,
       targetLang,
       ...prompt,
     });
     onProgress?.("Laying out the document", 98);
-    const notes = masterpackToNotes(baseMasterpack, result.prose);
+    const notes = masterpackToNotes(fittedBase.masterpack, result.prose, prompt.format);
     const section = slidesSection(slides);
     if (section) notes.sections.push(section);
     if (result.languageMismatch) {
@@ -837,6 +874,7 @@ export async function buildNotes(
       targetLang,
       depth,
       enabled: options.deepReview !== false,
+      format: prompt.format,
       onProgress,
     });
     return { notes: reviewed, usedAi: true };

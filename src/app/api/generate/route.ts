@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
-import { getCachedTranscript } from "@/lib/db";
+import { getCachedTranscript, saveStudyBrief, sweepStudyBriefs } from "@/lib/db";
 import { startJob } from "@/lib/jobs";
-import { DEFAULT_OPTIONS, type LlmConfig, type PdfOptions, type TranscriptSegment, type VideoMeta } from "@/lib/types";
+import { normalizeBrief } from "@/lib/study/brief";
+import { DEFAULT_OPTIONS, type LlmConfig, type PdfOptions, type StudyBrief, type TranscriptSegment, type VideoMeta } from "@/lib/types";
 import { parseVideoId } from "@/lib/youtube/url";
 
 export const runtime = "nodejs";
@@ -12,6 +13,7 @@ interface Body {
   meta?: VideoMeta;
   segments?: TranscriptSegment[];
   options?: Partial<PdfOptions>;
+  brief?: Partial<StudyBrief>;
   llm?: LlmConfig;
   cookies?: string;
 }
@@ -52,9 +54,14 @@ export async function POST(req: Request) {
     url,
   };
 
-  const options: PdfOptions = { ...DEFAULT_OPTIONS, ...(body.options ?? {}) };
+  const brief = body.brief || body.options?.studyBrief
+    ? normalizeBrief(body.brief ?? body.options?.studyBrief)
+    : undefined;
+  const options: PdfOptions = { ...DEFAULT_OPTIONS, ...(body.options ?? {}), studyBrief: brief };
   const llm: LlmConfig = body.llm ?? { provider: "none" };
 
+  sweepStudyBriefs();
   const id = startJob({ meta, segments, options, llm, cookies: body.cookies });
+  if (brief) saveStudyBrief(id, videoId, brief);
   return NextResponse.json({ ok: true, id });
 }

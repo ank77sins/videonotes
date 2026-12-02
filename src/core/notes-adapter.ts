@@ -1,5 +1,5 @@
 import type { Masterpack } from "./types";
-import type { NotesBlock, NotesDocument, NotesSection, NotesSubsection } from "../lib/types";
+import type { NotesBlock, NotesDocument, NotesSection, NotesSubsection, QuizItem } from "../lib/types";
 import { formatTimestamp } from "../lib/youtube/url";
 import { stripModelTokens } from "./notes/prose-cleaner";
 
@@ -131,7 +131,108 @@ export function parseProseMarkdown(markdown: string): ProseSection[] {
   );
 }
 
-function proseToNotes(prose: string, mp: Masterpack): NotesDocument {
+function baseNotes(mp: Masterpack, prose: string): NotesDocument {
+  const parsed = parseProseMarkdown(prose);
+  const takeaways = parsed
+    .filter((section) => /^key takeaways$/i.test(section.heading))
+    .flatMap((section) => section.bullets);
+  return {
+    title: mp.title,
+    summary: `Study material for ${mp.title}.`,
+    sections: [],
+    keyTakeaways: takeaways.length ? takeaways : fallbackTakeaways(mp),
+  };
+}
+
+const QUIZ_OPTION = /^\s*(?:[-*]\s*)?\(?([A-Da-d])[).:]\s+(.+)$/;
+const QUIZ_QUESTION = /^\s*(?:#{2,4}\s*)?(?:\*\*)?(?:Q(?:uestion)?\s*)?(\d{1,2})[).:]\s*(.+?)(?:\*\*)?\s*$/i;
+const QUIZ_ANSWER = /^\s*(?:answer|correct answer|ans)\s*[:\-]?\s*\(?([A-Da-d])\)?/i;
+
+/** Parses the quiz markdown contract the prompt asks for into structured items. */
+export function parseQuizMarkdown(markdown: string): QuizItem[] {
+  const lines = stripModelTokens(markdown).replace(/\r\n/g, "\n").split("\n");
+  const items: QuizItem[] = [];
+  let current: QuizItem | null = null;
+
+  const flush = () => {
+    if (current && current.q && current.options.length >= 2 && current.answer) {
+      items.push(current);
+    }
+    current = null;
+  };
+
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    const question = QUIZ_QUESTION.exec(line);
+    if (question) {
+      flush();
+      current = { q: cleanInline(question[2]), options: [], answer: "" };
+      continue;
+    }
+    if (!current) continue;
+    const answer = QUIZ_ANSWER.exec(line);
+    if (answer) {
+      current.answer = answer[1].toUpperCase();
+      continue;
+    }
+    const option = QUIZ_OPTION.exec(line);
+    if (option) {
+      current.options.push(`${option[1].toUpperCase()}) ${cleanInline(option[2])}`);
+    }
+  }
+  flush();
+  return items;
+}
+
+/** Parses "- Q: question — A: answer" flashcard lines. */
+export function parseFlashcards(markdown: string): { q: string; a: string }[] {
+  const lines = stripModelTokens(markdown).replace(/\r\n/g, "\n").split("\n");
+  const cards: { q: string; a: string }[] = [];
+  for (const raw of lines) {
+    const match = /^\s*[-*]\s*(?:Q|Question)\s*[:\-]\s*(.+?)\s*[—–-]\s*(?:A|Answer)\s*[:\-]\s*(.+)$/i.exec(raw.trim());
+    if (match) {
+      const q = cleanInline(match[1]);
+      const a = cleanInline(match[2]);
+      if (q && a) cards.push({ q, a });
+    }
+  }
+  return cards;
+}
+
+function proseToNotes(prose: string, mp: Masterpack, format?: string): NotesDocument {
+  const normalizedFormat = (format ?? "").toLowerCase();
+
+  if (normalizedFormat === "quiz") {
+    const items = parseQuizMarkdown(prose);
+    if (items.length) {
+      const notes = baseNotes(mp, prose);
+      notes.sections = [
+        {
+          heading: "Multiple-choice quiz",
+          blocks: [{ type: "quiz", items }],
+          bullets: [],
+        },
+      ];
+      return notes;
+    }
+  }
+
+  if (normalizedFormat === "flashcards") {
+    const items = parseFlashcards(prose);
+    if (items.length) {
+      const notes = baseNotes(mp, prose);
+      notes.sections = [
+        {
+          heading: "Flashcards",
+          blocks: [{ type: "flashcards", items }],
+          bullets: [],
+        },
+      ];
+      return notes;
+    }
+  }
+
   const parsed = parseProseMarkdown(prose);
   const sections: NotesSection[] = [];
   let summary = "";
@@ -210,9 +311,9 @@ function fallbackTakeaways(mp: Masterpack): string[] {
   return points;
 }
 
-export function masterpackToNotes(mp: Masterpack, prose?: string): NotesDocument {
+export function masterpackToNotes(mp: Masterpack, prose?: string, format?: string): NotesDocument {
   if (prose && prose.trim()) {
-    const notes = proseToNotes(prose, mp);
+    const notes = proseToNotes(prose, mp, format);
     if (notes.sections.length) return notes;
   }
 

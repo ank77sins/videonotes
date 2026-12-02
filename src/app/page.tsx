@@ -7,7 +7,8 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { UrlForm, type LoadedVideo, type HealthReport } from "@/components/url-form";
-import { PdfOptionsForm } from "@/components/pdf-options-form";
+import { StudyBriefWizard } from "@/components/study-brief-wizard";
+import { SetupWizard } from "@/components/setup-wizard";
 import { ProgressView } from "@/components/progress-view";
 import { SettingsDialog } from "@/components/settings-dialog";
 import {
@@ -20,13 +21,15 @@ import {
 } from "@/lib/settings";
 import type { PdfOptions } from "@/lib/types";
 
-type Step = "link" | "options" | "progress";
+type Step = "setup" | "link" | "brief" | "progress";
 
 const STEPS: { key: Step; label: string }[] = [
   { key: "link", label: "Link" },
-  { key: "options", label: "Options" },
+  { key: "brief", label: "Study brief" },
   { key: "progress", label: "PDF" },
 ];
+
+const ONBOARDED_KEY = "ytpdf.onboarded.v1";
 
 export default function Home() {
   const [step, setStep] = useState<Step>("link");
@@ -37,13 +40,42 @@ export default function Home() {
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   useEffect(() => {
-    setSettings(loadSettings());
+    const loaded = loadSettings();
+    setSettings(loaded);
+    try {
+      const onboarded = window.localStorage.getItem(ONBOARDED_KEY);
+      if (!onboarded && loaded.provider === "none") setStep("setup");
+    } catch {
+      // storage unavailable; keep the default step
+    }
   }, []);
 
   const saveSettingsAndClose = (next: Settings) => {
     saveSettings(next);
     setSettings(next);
     toast.success("AI settings saved");
+  };
+
+  const completeSetup = (next: Settings) => {
+    saveSettings(next);
+    setSettings(next);
+    try {
+      window.localStorage.setItem(ONBOARDED_KEY, "1");
+    } catch {
+      // ignore
+    }
+    setStep("link");
+    toast.success("AI is ready — paste a video link to begin.");
+  };
+
+  const skipSetup = () => {
+    try {
+      window.localStorage.setItem(ONBOARDED_KEY, "1");
+    } catch {
+      // ignore
+    }
+    setStep("link");
+    toast.message("Continuing in basic offline mode. You can add a key later in AI settings.");
   };
 
   const handleModelHealth = (report: HealthReport) => {
@@ -160,55 +192,61 @@ export default function Home() {
       <main className="mx-auto max-w-3xl px-4 py-10 sm:py-14">
         <div className="mb-8 space-y-3">
           <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
-            Turn a YouTube video into a study PDF
+            {step === "setup" ? "Get set up" : "Turn a YouTube video into a study PDF"}
           </h1>
           <p className="text-muted-foreground">
-            Paste a link, choose how you want the notes, and download a PDF with the summary,
-            slides, and full transcript.
+            {step === "setup"
+              ? "Connect your AI once, then every PDF is tailored to your subject, exam and format."
+              : "Paste a link, tell us what you are studying for, and download a PDF built for you."}
           </p>
         </div>
 
-        <ol className="mb-8 flex items-center gap-3 text-sm" aria-label="Progress">
-          {STEPS.map((s, i) => (
-            <li key={s.key} className="flex items-center gap-3">
-              <span
-                className={`flex items-center gap-2 ${i <= activeIndex ? "text-foreground" : "text-muted-foreground/60"}`}
-              >
+        {step !== "setup" ? (
+          <ol className="mb-8 flex items-center gap-3 text-sm" aria-label="Progress">
+            {STEPS.map((s, i) => (
+              <li key={s.key} className="flex items-center gap-3">
                 <span
-                  className={`flex size-6 items-center justify-center rounded-full border text-xs ${
-                    i <= activeIndex ? "border-primary bg-primary text-primary-foreground" : ""
-                  }`}
+                  className={`flex items-center gap-2 ${i <= activeIndex ? "text-foreground" : "text-muted-foreground/60"}`}
                 >
-                  {i + 1}
+                  <span
+                    className={`flex size-6 items-center justify-center rounded-full border text-xs ${
+                      i <= activeIndex ? "border-primary bg-primary text-primary-foreground" : ""
+                    }`}
+                  >
+                    {i + 1}
+                  </span>
+                  {s.label}
                 </span>
-                {s.label}
-              </span>
-              {i < STEPS.length - 1 ? <span className="h-px w-6 bg-border" aria-hidden /> : null}
-            </li>
-          ))}
-        </ol>
+                {i < STEPS.length - 1 ? <span className="h-px w-6 bg-border" aria-hidden /> : null}
+              </li>
+            ))}
+          </ol>
+        ) : null}
 
         <Card>
           <CardContent>
+            {step === "setup" ? (
+              <SetupWizard onDone={completeSetup} onSkip={skipSetup} />
+            ) : null}
+
             {step === "link" ? (
               <UrlForm
                 llm={isAiEnabled(settings) ? toLlmConfig(settings) : null}
                 onModelHealth={handleModelHealth}
                 onLoaded={(v) => {
                   setVideo(v);
-                  setStep("options");
+                  setStep("brief");
                 }}
               />
             ) : null}
 
-            {step === "options" && video ? (
-              <PdfOptionsForm
+            {step === "brief" && video ? (
+              <StudyBriefWizard
                 video={video}
-                aiEnabled={isAiEnabled(settings)}
+                llm={isAiEnabled(settings) ? toLlmConfig(settings) : null}
                 generating={generating}
                 onBack={() => setStep("link")}
                 onGenerate={handleGenerate}
-                onOpenSettings={() => setSettingsOpen(true)}
               />
             ) : null}
 

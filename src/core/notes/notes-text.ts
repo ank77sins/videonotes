@@ -55,6 +55,14 @@ function blockToLines(block: NotesBlock): string[] {
         `| ${block.headers.map(() => "---").join(" | ")} |`,
         ...block.rows.map((row) => tableRow(row)),
       ];
+    case "quiz":
+      return block.items.flatMap((item, index) => [
+        `${index + 1}. ${item.q}`,
+        ...item.options.map((option) => `   - ${option}`),
+        `   Answer: ${item.answer}`,
+      ]);
+    case "flashcards":
+      return block.items.map((card) => `- Q: ${card.q} — A: ${card.a}`);
     default:
       return [];
   }

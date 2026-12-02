@@ -159,6 +159,10 @@ export interface FormatOptions {
   format?: string;
   /** Extra processing rules the user asked for. */
   rules?: string;
+  /** Compact, already-serialized reader brief. */
+  briefText?: string;
+  /** Capped subject knowledge from Wikipedia / DuckDuckGo. */
+  subjectKnowledge?: string;
 }
 
 const NON_LATIN_SCRIPT =
@@ -220,6 +224,8 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
     level: options.level,
     format: options.format,
     rules: options.rules,
+    briefText: options.briefText,
+    subjectKnowledge: options.subjectKnowledge,
   });
 
   // The hard cap covers the whole request: system prompt + masterpack.

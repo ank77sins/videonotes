@@ -98,6 +98,10 @@ export interface MasterPromptOptions {
   format?: string;
   /** Extra processing rules the user asked for. */
   rules?: string;
+  /** Compact, already-serialized reader brief (goal, scope, focus). */
+  briefText?: string;
+  /** Capped subject knowledge from Wikipedia / DuckDuckGo. */
+  subjectKnowledge?: string;
 }
 
 export function buildMasterPrompt(options: MasterPromptOptions): string {
@@ -131,9 +135,38 @@ export function buildMasterPrompt(options: MasterPromptOptions): string {
   if (options.level?.trim()) context.push(`TARGET LEVEL: ${options.level.trim()}`);
   if (options.format?.trim()) context.push(`REQUESTED FORMAT: ${options.format.trim()}`);
   if (options.rules?.trim()) context.push(`EXTRA RULES: ${options.rules.trim()}`);
+  if (options.briefText?.trim()) context.push(options.briefText.trim());
   if (context.length) {
     extra.push(
       `AUDIENCE CONTEXT (shape the notes for this reader, but never print these fields as text): ${context.join(" | ")}`,
+    );
+  }
+
+  if (options.subjectKnowledge?.trim()) {
+    extra.push(
+      "SUBJECT KNOWLEDGE (use ONLY to correct misheard names/dates and fill small gaps; the transcript is the source of what was taught. Never add a topic that is neither in the masterpack nor directly clarifying it):\n" +
+        options.subjectKnowledge.trim(),
+    );
+  }
+
+  const format = (options.format ?? "").toLowerCase();
+  if (format === "quiz") {
+    extra.push(
+      "OUTPUT FORMAT = MCQ QUIZ: produce 20-40 multiple-choice questions drawn from the masterpack. For each question output:\n" +
+        "## Q<n>. <question>\n- A) <option>\n- B) <option>\n- C) <option>\n- D) <option>\nAnswer: <letter>\n" +
+        "Then end with a '## Key takeaways' section. Do not write prose answers.",
+    );
+  } else if (format === "flashcards") {
+    extra.push(
+      "OUTPUT FORMAT = FLASHCARDS: produce 20-40 short Q/A flashcard pairs drawn from the masterpack, one card per bullet line in the form '- Q: <question> — A: <answer>'. Keep sections minimal.",
+    );
+  } else if (format === "summary") {
+    extra.push(
+      "OUTPUT FORMAT = DETAILED SUMMARY: short explanatory paragraphs per topic with bolded key terms, plus a bullet recap at the end of each section.",
+    );
+  } else if (format === "cheatsheet") {
+    extra.push(
+      "OUTPUT FORMAT = ULTRA-DENSE CHEATSHEET: prefer table blocks and 'Term | fact, fact, fact' key-value bullets; no paragraph longer than two lines.",
     );
   }
 

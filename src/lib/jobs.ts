@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { FRAME_DIR, PDF_DIR, insertJob, updateJob } from "./db";
+import { FRAME_DIR, PDF_DIR, deleteStudyBrief, insertJob, updateJob } from "./db";
 import { probeModels } from "@/lib/llm/health";
 import { buildNotes } from "./notes/summarize";
 import { renderPdf } from "./pdf/render";
@@ -144,6 +144,7 @@ export function startJob(input: StartJobInput): string {
     } finally {
       clearInterval(heartbeat);
       cancelled.delete(id);
+      deleteStudyBrief(id);
       release();
     }
   })();

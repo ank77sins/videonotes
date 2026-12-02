@@ -48,6 +48,12 @@ function createDb(): DB {
       payload TEXT NOT NULL,
       created_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS study_briefs (
+      job_id TEXT PRIMARY KEY,
+      video_id TEXT,
+      brief TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
   `);
   try {
     db.exec(`ALTER TABLE jobs ADD COLUMN segments TEXT`);
@@ -64,7 +70,23 @@ function createDb(): DB {
       WHERE status IN ('queued', 'running') AND updated_at < ?`,
   ).run(Date.now(), staleCutoff);
   sweepOldFrames();
+  try {
+    db.prepare(`DELETE FROM study_briefs WHERE created_at < ?`).run(Date.now() - STUDY_BRIEF_TTL_MS);
+  } catch {
+    // table may not exist yet during first boot
+  }
   return db;
+}
+
+const STUDY_BRIEF_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** Removes briefs left behind by interrupted jobs. Safe to call any time. */
+export function sweepStudyBriefs(maxAgeMs = STUDY_BRIEF_TTL_MS): void {
+  try {
+    db.prepare(`DELETE FROM study_briefs WHERE created_at < ?`).run(Date.now() - maxAgeMs);
+  } catch {
+    // table may not exist yet
+  }
 }
 
 function sweepOldFrames(): void {
@@ -261,4 +283,34 @@ export function saveCachedTranscript(videoId: string, payload: unknown): void {
 
 export function clearTranscriptCache(): void {
   db.prepare(`DELETE FROM transcript_cache`).run();
+}
+
+export function saveStudyBrief(jobId: string, videoId: string | null, brief: unknown): void {
+  try {
+    db.prepare(
+      `INSERT INTO study_briefs (job_id, video_id, brief, created_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(job_id) DO UPDATE SET brief = excluded.brief, video_id = excluded.video_id`,
+    ).run(jobId, videoId, JSON.stringify(brief), Date.now());
+  } catch {
+    // brief persistence is best-effort; generation still proceeds
+  }
+}
+
+export function getStudyBrief<T>(jobId: string): T | null {
+  try {
+    const row = db.prepare(`SELECT brief FROM study_briefs WHERE job_id = ?`).get(jobId) as
+      | { brief: string }
+      | undefined;
+    return row ? (JSON.parse(row.brief) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function deleteStudyBrief(jobId: string): void {
+  try {
+    db.prepare(`DELETE FROM study_briefs WHERE job_id = ?`).run(jobId);
+  } catch {
+    // ignore
+  }
 }

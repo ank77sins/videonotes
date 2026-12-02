@@ -641,6 +641,73 @@ function table(
   doc.moveDown(0.7);
 }
 
+function quizBlock(
+  doc: PDFKit.PDFDocument,
+  fonts: RegisteredFonts,
+  items: { q: string; options: string[]; answer: string }[],
+): void {
+  items.forEach((item, index) => {
+    ensureSpace(doc, 70);
+    writeRich(doc, fonts, `${index + 1}. ${item.q}`, {
+      x: PAGE.margin,
+      width: CONTENT_WIDTH,
+      size: BODY_SIZE,
+      bold: true,
+      color: COLORS.ink,
+      lineGap: BODY_LEADING,
+    });
+    doc.moveDown(0.2);
+    item.options.forEach((option) => bullet(doc, fonts, option));
+    doc.moveDown(0.4);
+  });
+  if (items.length) {
+    ensureSpace(doc, 40);
+    doc.moveDown(0.6);
+    writeText(doc, fonts, "Answer key", {
+      x: PAGE.margin,
+      width: CONTENT_WIDTH,
+      size: 12,
+      bold: true,
+      color: COLORS.accentDeep,
+    });
+    doc.moveDown(0.3);
+    writeRich(
+      doc,
+      fonts,
+      items.map((item, index) => `${index + 1}. ${item.answer}`).join("   "),
+      { x: PAGE.margin, width: CONTENT_WIDTH, size: 9.8, color: COLORS.muted, lineGap: 2.6 },
+    );
+    doc.moveDown(0.7);
+  }
+}
+
+function flashcardsBlock(
+  doc: PDFKit.PDFDocument,
+  fonts: RegisteredFonts,
+  items: { q: string; a: string }[],
+): void {
+  items.forEach((card, index) => {
+    ensureSpace(doc, 48);
+    writeRich(doc, fonts, `${index + 1}. Q: ${card.q}`, {
+      x: PAGE.margin,
+      width: CONTENT_WIDTH,
+      size: BODY_SIZE,
+      bold: true,
+      color: COLORS.ink,
+      lineGap: BODY_LEADING,
+    });
+    doc.moveDown(0.2);
+    writeRich(doc, fonts, `A: ${card.a}`, {
+      x: PAGE.margin + 14,
+      width: CONTENT_WIDTH - 14,
+      size: 9.8,
+      color: COLORS.muted,
+      lineGap: 2.8,
+    });
+    doc.moveDown(0.6);
+  });
+}
+
 function renderBlocks(
   doc: PDFKit.PDFDocument,
   fonts: RegisteredFonts,
@@ -653,6 +720,8 @@ function renderBlocks(
     else if (block.type === "steps") steps(doc, fonts, block.items);
     else if (block.type === "tip") tipBlock(doc, fonts, block.text);
     else if (block.type === "table") table(doc, fonts, block.headers, block.rows);
+    else if (block.type === "quiz") quizBlock(doc, fonts, block.items);
+    else if (block.type === "flashcards") flashcardsBlock(doc, fonts, block.items);
   }
 }
 
