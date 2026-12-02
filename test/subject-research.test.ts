@@ -50,16 +50,48 @@ describe("subject research", () => {
   test("deduplicates identical snippets", async () => {
     const duplicate: SearchFn = async () => {
       const one: SearchResult = {
-        title: "Same",
-        snippet: "Same snippet",
+        title: "Modern Indian History",
+        snippet: "Modern Indian history same snippet",
         url: "https://example.com",
         source: "wikipedia",
       };
       return [one, { ...one }];
     };
     const result = await researchSubject(brief(), { search: duplicate });
-    const occurrences = result.facts.split("Same snippet").length - 1;
+    const occurrences = result.facts.split("same snippet").length - 1;
     expect(occurrences).toBe(1);
+  });
+
+  test("drops bibliography noise from search snippets", async () => {
+    const noisy: SearchFn = async () => [
+      {
+        title: "President of India",
+        snippet: "Laxmikanth, M (2010). Indian Polity. Tata McGraw-Hill. ISBN 978-0-07-015316-5",
+        url: "https://en.wikipedia.org/wiki/President_of_India",
+        source: "wikipedia",
+      },
+      {
+        title: "Politics of India",
+        snippet: "India is a parliamentary secular democratic republic in which the president is the head of state.",
+        url: "https://en.wikipedia.org/wiki/Politics_of_India",
+        source: "wikipedia",
+      },
+    ];
+    const result = await researchSubject(brief({ subject: "Indian Polity" }), { search: noisy });
+    expect(result.facts).not.toContain("ISBN");
+    expect(result.facts).toContain("parliamentary");
+  });
+
+  test("caps how many results each query contributes", async () => {
+    const many: SearchFn = async () =>
+      Array.from({ length: 5 }, (_, index) => ({
+        title: `Indian polity topic ${index}`,
+        snippet: `Indian polity fact number ${index}`,
+        url: "https://en.wikipedia.org/wiki/Test",
+        source: "wikipedia" as const,
+      }));
+    const result = await researchSubject(brief({ subject: "Indian Polity" }), { search: many, maxQueries: 1 });
+    expect(result.facts.split("\n").length).toBeLessThanOrEqual(2);
   });
 });
 

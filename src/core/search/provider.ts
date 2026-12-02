@@ -8,6 +8,11 @@ export interface SearchResult {
 export type SearchFn = (query: string, signal?: AbortSignal) => Promise<SearchResult[]>;
 
 const TIMEOUT_MS = 6000;
+const WIKI_UA = "VideoNotes/1.0 (study notes fact-check)";
+
+/** Snippets that are really bibliography/reference noise rather than prose. */
+const CITATION_LIKE =
+  /\b(ISBN|OCLC|doi:|S2CID|JSTOR|Retrieved\s+\d|Archived from the original|pp?\.\s*\d)/i;
 
 /** Web verification runs by default; set VIDEONOTES_WEB_SEARCH=off to disable. */
 export function isSearchEnabled(env: Record<string, string | undefined> = process.env): boolean {
@@ -27,6 +32,34 @@ function stripHtml(input: string): string {
     .trim();
 }
 
+/** True when a snippet is mostly bibliography/citation noise, not readable prose. */
+export function isCitationLike(snippet: string): boolean {
+  return CITATION_LIKE.test(snippet);
+}
+
+/**
+ * Fetches the clean lead paragraph for a Wikipedia page. Search snippets are
+ * keyword-in-context fragments that often land in the references section, so we
+ * prefer the article intro (REST summary) whenever it is available.
+ */
+async function wikipediaExtract(title: string, signal?: AbortSignal): Promise<string> {
+  try {
+    const res = await fetch(
+      `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title.replace(/ /g, "_"))}`,
+      {
+        signal: signal ?? AbortSignal.timeout(TIMEOUT_MS),
+        headers: { "User-Agent": WIKI_UA, Accept: "application/json" },
+      },
+    );
+    if (!res.ok) return "";
+    const data = (await res.json()) as { extract?: string; type?: string };
+    if (data.type === "disambiguation") return "";
+    return stripHtml(data.extract ?? "");
+  } catch {
+    return "";
+  }
+}
+
 /** Keyless Wikipedia search — strongest signal for acts, years, articles and names. */
 export async function wikipediaSearch(query: string, signal?: AbortSignal): Promise<SearchResult[]> {
   const url =
@@ -34,20 +67,23 @@ export async function wikipediaSearch(query: string, signal?: AbortSignal): Prom
     encodeURIComponent(query);
   const res = await fetch(url, {
     signal: signal ?? AbortSignal.timeout(TIMEOUT_MS),
-    headers: { "User-Agent": "VideoNotes/1.0 (study notes fact-check)" },
+    headers: { "User-Agent": WIKI_UA },
   });
   if (!res.ok) return [];
   const data = (await res.json()) as {
     query?: { search?: { title?: string; snippet?: string; pageid?: number }[] };
   };
-  return (data.query?.search ?? [])
-    .filter((item) => item.title)
-    .map((item) => ({
+  const hits = (data.query?.search ?? []).filter((item) => item.title);
+  const extracts = await Promise.all(hits.map((item) => wikipediaExtract(item.title ?? "", signal)));
+  return hits.map((item, index) => {
+    const snippet = extracts[index] || stripHtml(item.snippet ?? "");
+    return {
       title: item.title ?? "",
-      snippet: stripHtml(item.snippet ?? ""),
+      snippet,
       url: item.pageid ? `https://en.wikipedia.org/?curid=${item.pageid}` : "https://en.wikipedia.org",
       source: "wikipedia" as const,
-    }));
+    };
+  });
 }
 
 /** Keyless DuckDuckGo Instant Answer API — general fallback. */
