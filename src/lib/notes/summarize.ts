@@ -3,7 +3,6 @@ import { extractiveKeyPoints } from "../llm/extractive";
 import { loadConfig } from "@/core/config/loader";
 import { envKeyForProvider } from "@/core/config/provider-env";
 import { resolveTargetLanguage } from "@/core/config/languages";
-import { runLocalStages, runLocalStagesChunked, type LocalStagesResult } from "@/core/run-local";
 import { probeModels } from "@/lib/llm/health";
 import { formatMasterpack, resetApiCallCount, reviewChunk } from "@/core/api/inferbase-client";
 import { chunkReviewText, reviewNotes } from "@/core/notes/review";
@@ -11,7 +10,8 @@ import { notesToReviewText } from "@/core/notes/notes-text";
 import { gatherEvidence } from "@/core/search/fact-check";
 import { isSearchEnabled } from "@/core/search/provider";
 import type { Config } from "@/core/config/defaults";
-import { shouldChunk, autoScaleChunkMinutes, combineProse, combineMasterpacks, type ProducedPart } from "@/core/long-video";
+import { combineProse, combineMasterpacks, type ProducedPart } from "@/core/long-video";
+import { buildAdaptiveLeaves, type LeafPart } from "@/core/chunk-adaptive";
 import { fitMasterpackToBudget, MASTERPACK_TOKEN_BUDGET } from "@/core/chunk-fit";
 import { countTokens } from "@/core/tokens";
 import { briefToPromptText, goalGuidance } from "@/lib/study/brief";
@@ -723,71 +723,75 @@ export async function buildNotes(
   });
 
   const video = toFetchedVideo(segments, meta);
-  const scaledChunkMinutes = autoScaleChunkMinutes(video.duration, config.chunkMinutes, config.maxChunks);
-  if (scaledChunkMinutes !== config.chunkMinutes) {
-    onProgress?.(
-      `Very long video (${(video.duration / 3600).toFixed(1)} h) — widening chunks to ${scaledChunkMinutes} min to stay within ${config.maxChunks} parts.`,
-      3,
-    );
-    config.chunkMinutes = scaledChunkMinutes;
-  }
-  const chunked = shouldChunk(video, config);
 
-  let local: LocalStagesResult | null = null;
-  let chunkedLocal: Awaited<ReturnType<typeof runLocalStagesChunked>> | null = null;
-  try {
-    if (chunked) {
-      chunkedLocal = await runLocalStagesChunked({
-        video,
-        config,
-        depth,
-        targetLang,
-        onProgress: (step, fraction) => onProgress?.(step, Math.round(4 + fraction * 62)),
-      });
-    } else {
-      local = await runLocalStages({
-        video,
-        config,
-        depth,
-        targetLang,
-        onProgress: (step, fraction) => onProgress?.(step, Math.round(4 + fraction * 62)),
-      });
-    }
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : "Local preparation failed.";
-    return {
-      notes: {
-        ...notesFromCompressed(
-          {
-            topics: [],
-            takeaways: [],
-            facts: [],
-            stats: {
-              segments: segments.length,
-              originalChars: 0,
-              cleanChars: 0,
-              digestChars: 0,
-              sentences: 0,
-              removedFiller: 0,
-              removedDuplicates: 0,
-              removedSponsor: 0,
-              topics: 0,
-              ms: 0,
-            },
+  const emptyFallback = (reason: string) => ({
+    notes: {
+      ...notesFromCompressed(
+        {
+          topics: [],
+          takeaways: [],
+          facts: [],
+          stats: {
+            segments: segments.length,
+            originalChars: 0,
+            cleanChars: 0,
+            digestChars: 0,
+            sentences: 0,
+            removedFiller: 0,
+            removedDuplicates: 0,
+            removedSponsor: 0,
+            topics: 0,
+            ms: 0,
           },
-          meta,
-          options,
-          slides,
-          segments,
-        ),
-        warning: reason,
+        },
+        meta,
+        options,
+        slides,
+        segments,
+      ),
+      warning: reason,
+    },
+    usedAi: false,
+  });
+
+  // Split the transcript into as many parts as the token budget needs, so a
+  // long video is never crushed into a single call that only covers its
+  // opening minutes.
+  let leaves: LeafPart[];
+  try {
+    onProgress?.("Splitting the transcript into budget-sized parts", 8);
+    const start = video.segments[0]?.start ?? 0;
+    leaves = await buildAdaptiveLeaves(
+      video,
+      { start, end: Math.max(start + 1, video.duration), segments: video.segments },
+      {
+        video,
+        config,
+        depth,
+        targetLang,
+        useCache: true,
+        onProgress: (step, fraction) => onProgress?.(step, Math.round(8 + fraction * 58)),
       },
-      usedAi: false,
-    };
+      MASTERPACK_TOKEN_BUDGET,
+    );
+  } catch (error) {
+    return emptyFallback(error instanceof Error ? error.message : "Local preparation failed.");
   }
 
-  const baseMasterpack = chunkedLocal ? chunkedLocal.masterpack : local!.masterpack;
-  for (const note of chunkedLocal?.notes ?? local?.notes ?? []) onProgress?.(note, 66);
+  if (!leaves.length) {
+    return emptyFallback("No transcript segments survived local cleaning → pick a video with working captions.");
+  }
+  for (const note of leaves.flatMap((leaf) => leaf.notes)) onProgress?.(note, 66);
+
+  const baseMasterpack =
+    leaves.length === 1
+      ? leaves[0].masterpack
+      : combineMasterpacks(
+          leaves.map((leaf) => ({ window: leaf.window, masterpack: leaf.masterpack, prose: "" })),
+          video,
+          depth,
+          targetLang,
+        );
 
   const buildLocalNotes = (): NotesDocument => {
     const notes = masterpackToNotes(baseMasterpack);
@@ -806,13 +810,17 @@ export async function buildNotes(
     let languageMismatch = false;
     let mismatchLang = "";
     const prompt = promptFields(options);
-    if (chunkedLocal) {
-      const parts = chunkedLocal.parts;
-      resetApiCallCount(parts.length);
+
+    if (leaves.length > 1) {
+      resetApiCallCount(leaves.length);
       const produced: ProducedPart[] = [];
-      for (let i = 0; i < parts.length; i++) {
-        onProgress?.(`Formatting part ${i + 1}/${parts.length} (one API call each)`, Math.round(72 + (i / parts.length) * 24));
-        const part = fitForBrief({ masterpack: parts[i].masterpack, text: parts[i].text }, prompt);
+      for (let i = 0; i < leaves.length; i++) {
+        onProgress?.(
+          `Formatting part ${i + 1}/${leaves.length} (one API call each)`,
+          Math.round(72 + (i / leaves.length) * 24),
+        );
+        const leaf = leaves[i];
+        const part = fitForBrief({ masterpack: leaf.masterpack, text: leaf.text }, prompt);
         const result = await formatMasterpack({
           config,
           masterpack: part.masterpack,
@@ -826,7 +834,7 @@ export async function buildNotes(
           languageMismatch = true;
           mismatchLang = result.detectedLang;
         }
-        produced.push({ window: parts[i].window, masterpack: parts[i].masterpack, prose: result.prose });
+        produced.push({ window: leaf.window, masterpack: leaf.masterpack, prose: result.prose });
       }
       onProgress?.("Laying out the document", 98);
       const prose = combineProse(produced, video);
@@ -851,7 +859,8 @@ export async function buildNotes(
     }
 
     onProgress?.("Formatting the masterpack (one API call)", 72);
-    const fittedBase = fitForBrief({ masterpack: baseMasterpack, text: local!.text }, prompt);
+    const only = leaves[0];
+    const fittedBase = fitForBrief({ masterpack: only.masterpack, text: only.text }, prompt);
     const result = await formatMasterpack({
       config,
       masterpack: fittedBase.masterpack,

@@ -73,46 +73,62 @@ function dropMentions(outline: MasterpackChapter[]): MasterpackChapter[] {
   }));
 }
 
-function capKeyPoints(outline: MasterpackChapter[], limit: number): MasterpackChapter[] {
+/**
+ * Applies a uniform reduction across the whole outline: keep at most `subs`
+ * subtopics per chapter, `kp` key points per subtopic, and `chapters` chapters.
+ *
+ * Every chapter is reduced by the same limits, so coverage stays spread evenly
+ * over the video instead of keeping only the opening chapters.
+ */
+function capOutline(
+  outline: MasterpackChapter[],
+  limits: { chapters: number; subs: number; kp: number },
+): MasterpackChapter[] {
   return outline
+    .slice(0, limits.chapters)
     .map((chapter) => ({
       ...chapter,
-      subtopics: chapter.subtopics.map((subtopic) => ({
-        ...subtopic,
-        keyPoints: subtopic.keyPoints.slice(0, limit),
-      })),
-    }))
-    .map((chapter) => ({
-      ...chapter,
-      subtopics: chapter.subtopics.filter((subtopic) => subtopic.keyPoints.length > 0),
+      subtopics: chapter.subtopics
+        .slice(0, limits.subs)
+        .map((subtopic) => ({
+          ...subtopic,
+          keyPoints: subtopic.keyPoints.slice(0, limits.kp),
+        }))
+        .filter((subtopic) => subtopic.keyPoints.length > 0),
     }))
     .filter((chapter) => chapter.subtopics.length > 0);
 }
 
-function capSubtopics(outline: MasterpackChapter[], limit: number): MasterpackChapter[] {
-  return outline
-    .map((chapter) => ({ ...chapter, subtopics: chapter.subtopics.slice(0, limit) }))
-    .filter((chapter) => chapter.subtopics.length > 0);
+function maxSubtopics(outline: MasterpackChapter[]): number {
+  return outline.reduce((max, chapter) => Math.max(max, chapter.subtopics.length), 0);
 }
 
-function capChapters(outline: MasterpackChapter[], limit: number): MasterpackChapter[] {
-  return outline.slice(0, limit);
+function maxKeyPoints(outline: MasterpackChapter[]): number {
+  return outline.reduce(
+    (max, chapter) =>
+      chapter.subtopics.reduce((inner, subtopic) => Math.max(inner, subtopic.keyPoints.length), max),
+    0,
+  );
 }
 
 /**
- * Guarantees that a masterpack fits the token budget.
+ * Guarantees that a masterpack fits the token budget while keeping as much of
+ * the outline as possible.
  *
- * Content is dropped in order of least information loss:
+ * Sacrificed in order of least information loss:
  *   1. the redundant "revisited" mention lists
- *   2. key points beyond the first few per subtopic
- *   3. the least important subtopics
- *   4. the least important chapters
+ *   2. the number of subtopics kept per chapter (uniformly across all chapters)
+ *   3. the number of key points kept per subtopic (uniformly)
+ *   4. the number of chapters kept (only when even one subtopic per chapter is
+ *      too large for the budget)
  *
- * The outline is never emptied: a masterpack always keeps at least one chapter
- * so the API still receives something meaningful.
+ * Each stage binary-searches the largest limit that still fits, so the result
+ * fills most of the budget instead of collapsing to a small fraction of it. The
+ * outline is never emptied: a masterpack always keeps at least one chapter so
+ * the API still receives something meaningful.
  */
 export function fitMasterpackToBudget(masterpack: Masterpack, maxTokens: number): FitResult {
-  let outline = cloneOutline(masterpack.outline);
+  const original = cloneOutline(masterpack.outline);
   let trimmed = false;
 
   const measure = (
@@ -123,38 +139,89 @@ export function fitMasterpackToBudget(masterpack: Masterpack, maxTokens: number)
     return { masterpack: next, text, tokens: countTokens(text) };
   };
 
-  let current = measure(outline);
+  let current = measure(original);
   if (current.tokens <= maxTokens) {
     return { masterpack: current.masterpack, text: current.text, tokens: current.tokens, trimmed };
   }
 
-  const steps: (() => MasterpackChapter[])[] = [
-    () => dropMentions(outline),
-    () => capKeyPoints(dropMentions(outline), 2),
-    () => capKeyPoints(dropMentions(outline), 1),
-    () => capSubtopics(capKeyPoints(dropMentions(outline), 1), 2),
-    () => capSubtopics(capKeyPoints(dropMentions(outline), 1), 1),
-    () => capChapters(capSubtopics(capKeyPoints(dropMentions(outline), 1), 1), 3),
-    () => capChapters(capSubtopics(capKeyPoints(dropMentions(outline), 1), 1), 1),
-  ];
-
-  for (const step of steps) {
-    const candidate = step();
-    if (!candidate.length) break;
-    const measured = measure(candidate);
-    if (measured.tokens <= maxTokens) {
-      outline = candidate;
-      current = measured;
-      trimmed = true;
-      break;
-    }
-    // Keep the smallest candidate seen so far.
-    if (measured.tokens < current.tokens) {
-      outline = candidate;
-      current = measured;
-      trimmed = true;
-    }
+  // Mentions are redundant restatements of the same content; drop them first.
+  const base = dropMentions(original);
+  trimmed = true;
+  current = measure(base);
+  if (current.tokens <= maxTokens) {
+    return { masterpack: current.masterpack, text: current.text, tokens: current.tokens, trimmed };
   }
 
-  return { masterpack: current.masterpack, text: current.text, tokens: current.tokens, trimmed };
+  const chapters = base.length;
+  const subsMax = Math.max(1, maxSubtopics(base));
+  const kpMax = Math.max(1, maxKeyPoints(base));
+
+  // Binary-search the largest limit in [lo, hi] for which `build(limit)` fits.
+  const largestFit = (
+    lo: number,
+    hi: number,
+    build: (limit: number) => MasterpackChapter[],
+  ): { outline: MasterpackChapter[]; measured: ReturnType<typeof measure> } | null => {
+    let best: { outline: MasterpackChapter[]; measured: ReturnType<typeof measure> } | null = null;
+    let low = lo;
+    let high = hi;
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2);
+      const candidate = build(mid);
+      if (!candidate.length) {
+        high = mid - 1;
+        continue;
+      }
+      const measured = measure(candidate);
+      if (measured.tokens <= maxTokens) {
+        best = { outline: candidate, measured };
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+    return best;
+  };
+
+  // Stage 1: keep all chapters and key points, shrink subtopics per chapter.
+  const stage1 = largestFit(1, subsMax, (subs) =>
+    capOutline(base, { chapters, subs, kp: kpMax }),
+  );
+  if (stage1) {
+    return {
+      masterpack: stage1.measured.masterpack,
+      text: stage1.measured.text,
+      tokens: stage1.measured.tokens,
+      trimmed,
+    };
+  }
+
+  // Stage 2: one subtopic per chapter, shrink key points per subtopic.
+  const stage2 = largestFit(1, kpMax, (kp) => capOutline(base, { chapters, subs: 1, kp }));
+  if (stage2) {
+    return {
+      masterpack: stage2.measured.masterpack,
+      text: stage2.measured.text,
+      tokens: stage2.measured.tokens,
+      trimmed,
+    };
+  }
+
+  // Stage 3: one subtopic and one key point per chapter, shrink the chapter count.
+  const stage3 = largestFit(1, chapters, (count) =>
+    capOutline(base, { chapters: count, subs: 1, kp: 1 }),
+  );
+  if (stage3) {
+    return {
+      masterpack: stage3.measured.masterpack,
+      text: stage3.measured.text,
+      tokens: stage3.measured.tokens,
+      trimmed,
+    };
+  }
+
+  // Last resort: a single chapter, one subtopic, one key point. May still be
+  // over budget for a pathological masterpack, but the outline stays non-empty.
+  const floor = measure(capOutline(base, { chapters: 1, subs: 1, kp: 1 }));
+  return { masterpack: floor.masterpack, text: floor.text, tokens: floor.tokens, trimmed };
 }

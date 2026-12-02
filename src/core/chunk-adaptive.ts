@@ -1,5 +1,5 @@
 import type { Config } from "./config/defaults";
-import type { Depth, EmbeddedBlock, FetchedVideo, Masterpack } from "./types";
+import type { Block, Depth, EmbeddedBlock, FetchedVideo, Masterpack } from "./types";
 import { scrub } from "./scrub";
 import { embedBlocks } from "./embed/embedder";
 import { readCache, writeCache } from "./embed/cache";
@@ -19,6 +19,11 @@ export interface AdaptiveInput {
   useCache?: boolean;
   onProgress?: (step: string, fraction: number) => void;
   refine?: (chapters: DraftChapter[], window: TimeWindow) => Promise<{ chapters: DraftChapter[]; notes: string[] }>;
+  /**
+   * Override for the embedding stage. Production leaves this undefined so the
+   * on-device model runs; tests inject a deterministic stub to avoid downloads.
+   */
+  embed?: (blocks: Block[], config: Config) => Promise<EmbeddedBlock[]>;
 }
 
 export interface LeafPart {
@@ -66,12 +71,14 @@ async function prepare(video: FetchedVideo, window: TimeWindow, input: AdaptiveI
   if (input.useCache !== false) embedded = readCache(input.config.cacheDir, cacheId) ?? [];
   if (!embedded.length) {
     try {
-      embedded = await embedBlocks(scrubbed.blocks, {
-        batchSize: input.config.batchSize,
-        batchPauseMs: input.config.batchPauseMs,
-        threads: resolveThreads(input.config),
-        modelsDir: input.config.modelsDir,
-      });
+      embedded = input.embed
+        ? await input.embed(scrubbed.blocks, input.config)
+        : await embedBlocks(scrubbed.blocks, {
+            batchSize: input.config.batchSize,
+            batchPauseMs: input.config.batchPauseMs,
+            threads: resolveThreads(input.config),
+            modelsDir: input.config.modelsDir,
+          });
       if (input.useCache !== false) writeCache(input.config.cacheDir, cacheId, embedded);
     } catch (error) {
       notes.push(`Embeddings unavailable for ${label} (${error instanceof Error ? error.message : String(error)}); using time-based chapters.`);
