@@ -2,10 +2,11 @@ import { complete, isConfigured } from "../llm";
 import { extractiveKeyPoints } from "../llm/extractive";
 import { loadConfig } from "@/core/config/loader";
 import { envKeyForProvider } from "@/core/config/provider-env";
+import { resolveTargetLanguage } from "@/core/config/languages";
 import { runLocalStages, runLocalStagesChunked, type LocalStagesResult } from "@/core/run-local";
 import { probeModels } from "@/lib/llm/health";
 import { formatMasterpack, resetApiCallCount } from "@/core/api/inferbase-client";
-import { shouldChunk, combineProse, combineMasterpacks, type ProducedPart } from "@/core/long-video";
+import { shouldChunk, autoScaleChunkMinutes, combineProse, combineMasterpacks, type ProducedPart } from "@/core/long-video";
 import { masterpackToNotes } from "@/core/notes-adapter";
 import { detectLanguage } from "@/core/fetch/language-detect";
 import type { FetchedVideo } from "@/core/types";
@@ -530,32 +531,6 @@ function mapDepth(depth: PdfOptions["depth"]): "cheatsheet" | "brief" | "standar
   return "standard";
 }
 
-const LANGUAGE_CODES: Record<string, string> = {
-  english: "en",
-  hindi: "hi",
-  spanish: "es",
-  french: "fr",
-  german: "de",
-  portuguese: "pt",
-  arabic: "ar",
-  chinese: "zh",
-  japanese: "ja",
-  korean: "ko",
-  russian: "ru",
-  tamil: "ta",
-  telugu: "te",
-  bengali: "bn",
-  marathi: "mr",
-  urdu: "ur",
-};
-
-function languageCode(language: string | undefined): string {
-  const value = (language ?? "").trim();
-  if (!value) return "en";
-  if (/^[a-z]{2}$/i.test(value)) return value.toLowerCase();
-  return LANGUAGE_CODES[value.toLowerCase()] ?? "en";
-}
-
 function coreProvider(
   cfg: LlmConfig,
 ): "inferbase" | "custom" | "groq" | "openrouter" | "nvidia" | "gemini" | "freellmapi" | "none" {
@@ -614,7 +589,8 @@ export async function buildNotes(
   onProgress?.("Preparing the transcript on this device", 4);
 
   const depth = mapDepth(options.depth);
-  const targetLang = languageCode(options.language);
+  const resolvedLang = resolveTargetLanguage(options.language);
+  const targetLang = resolvedLang.label;
   const provider = coreProvider(cfg);
   const envKey = provider === "none" ? undefined : envKeyForProvider(provider);
   const resolvedKey = cfg.apiKey?.trim() || envKey || null;
@@ -630,6 +606,14 @@ export async function buildNotes(
   });
 
   const video = toFetchedVideo(segments, meta);
+  const scaledChunkMinutes = autoScaleChunkMinutes(video.duration, config.chunkMinutes, config.maxChunks);
+  if (scaledChunkMinutes !== config.chunkMinutes) {
+    onProgress?.(
+      `Very long video (${(video.duration / 3600).toFixed(1)} h) — widening chunks to ${scaledChunkMinutes} min to stay within ${config.maxChunks} parts.`,
+      3,
+    );
+    config.chunkMinutes = scaledChunkMinutes;
+  }
   const chunked = shouldChunk(video, config);
 
   let local: LocalStagesResult | null = null;

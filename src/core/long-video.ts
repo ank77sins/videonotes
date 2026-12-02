@@ -84,6 +84,22 @@ export function combineMasterpacks(
   };
 }
 
+/**
+ * Picks a chunk length that keeps the chunk count within `maxChunks`.
+ * Very long videos (100h+) otherwise exceed the cap and fail outright; widening
+ * the window keeps them inside the same one-call-per-chunk budget.
+ */
+export function autoScaleChunkMinutes(
+  durationSeconds: number,
+  chunkMinutes: number,
+  maxChunks: number,
+): number {
+  if (chunkMinutes <= 0 || maxChunks <= 0 || durationSeconds <= 0) return chunkMinutes;
+  const needed = Math.ceil(durationSeconds / (chunkMinutes * 60));
+  if (needed <= maxChunks) return chunkMinutes;
+  return Math.ceil(durationSeconds / maxChunks / 60);
+}
+
 export function shouldChunk(video: FetchedVideo, config: Config, forceSingleCall = false): boolean {
   if (forceSingleCall) return false;
   if (config.chunkMinutes <= 0) return false;

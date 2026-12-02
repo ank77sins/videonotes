@@ -9,6 +9,7 @@ import { estimateCost, recordCost } from "./cost";
 import { buildMasterPrompt } from "../prompts/master-prompt";
 import { getDepthTier } from "../config/depth-tiers";
 import { detectLanguageWithConfidence, normalizeLang } from "../fetch/language-detect";
+import { DETECTABLE_LANGUAGES, resolveTargetLanguage } from "../config/languages";
 
 export class TokenBudgetError extends Error {
   constructor(message: string, readonly preflight: PreflightResult) {
@@ -146,6 +147,8 @@ export interface FormatOptions {
   chunkIndex?: number;
   onRetry?: (attempt: number, waitMs: number, reason: string) => void;
   onLog?: (message: string) => void;
+  /** Re-ask the model once when it answers in the wrong language. Default true. */
+  enforceTranslation?: boolean;
 }
 
 export interface FormatResult {
@@ -160,6 +163,7 @@ export interface FormatResult {
   apiCalls: number;
   detectedLang: string;
   languageMismatch: boolean;
+  translationRetried: boolean;
   overBudget: boolean;
 }
 
@@ -167,9 +171,14 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
   const { config, masterpack, depth, targetLang } = options;
   const text = options.text ?? masterpackToText(masterpack);
 
+  const resolvedTarget = resolveTargetLanguage(targetLang);
+  const targetLabel = resolvedTarget.label;
+  const targetCode = resolvedTarget.code;
+  const targetDetectable = targetCode !== null && DETECTABLE_LANGUAGES.has(targetCode);
+
   const system = buildMasterPrompt({
     depth,
-    targetLang,
+    targetLang: targetLabel,
     title: masterpack.title,
     sourceCaptionType: masterpack.sourceCaptionType,
     contentFlags: masterpack.contentFlags,
@@ -218,7 +227,7 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
   const apiCalls = registerApiCall(`${masterpack.videoId}:${depth}:chunk:${chunkIndex}`);
   const outputTokens = maxTokens;
   const costUsd = estimateCost(requestTokens, outputTokens);
-  const targetBase = normalizeLang(targetLang);
+  const targetBase = targetCode ?? "und";
 
   let attempts = 0;
   let lastError = "";
@@ -235,16 +244,57 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
         const prose = await complete(llm, messages, { temperature: 0.2, maxTokens });
         if (!prose.trim()) throw new ApiCallError("[API] The model returned an empty response → retry the job, or pick a different model.");
 
-        const guess = detectLanguageWithConfidence(prose.slice(0, 500));
-        const languageMismatch = targetBase !== "und" && normalizeLang(guess.lang) !== targetBase && guess.confidence >= 0.3;
+        const isWrongLanguage = (text: string): { wrong: boolean; lang: string } => {
+          if (!targetDetectable || targetBase === "und") return { wrong: false, lang: "und" };
+          const g = detectLanguageWithConfidence(text.slice(0, 800));
+          const wrong = normalizeLang(g.lang) !== targetBase && g.confidence >= 0.45;
+          return { wrong, lang: g.lang };
+        };
+
+        let finalProse = prose;
+        let { wrong: languageMismatch, lang: detectedLang } = isWrongLanguage(prose);
+        let translationRetried = false;
+        let extraCalls = 0;
+
+        if (languageMismatch && options.enforceTranslation !== false) {
+          options.onLog?.(
+            `[API] Output looks like "${detectedLang}" but the target is "${targetLabel}" — re-asking the model to translate.`,
+          );
+          try {
+            const retryMessages = [
+              ...messages,
+              { role: "assistant" as const, content: prose.slice(0, 4000) },
+              {
+                role: "user" as const,
+                content:
+                  `Your previous answer was not fully in ${targetLabel}. Rewrite the ENTIRE notes in ${targetLabel}. ` +
+                  `Translate every sentence; do not transliterate. Keep the same structure and timestamps.`,
+              },
+            ];
+            const retried = await complete(llm, retryMessages, { temperature: 0.1, maxTokens });
+            extraCalls = 1;
+            translationRetried = true;
+            if (retried.trim()) {
+              finalProse = retried;
+              const second = isWrongLanguage(retried);
+              languageMismatch = second.wrong;
+              detectedLang = second.lang;
+            }
+          } catch (retryError) {
+            options.onLog?.(
+              `[API] Translation retry failed (${retryError instanceof Error ? retryError.message.slice(0, 120) : "error"}); keeping the first answer.`,
+            );
+          }
+        }
+
         if (languageMismatch) {
           options.onLog?.(
-            `[API] WARNING: output language looks like "${guess.lang}" but target was "${targetLang}". The notes may not be fully translated.`,
+            `[API] WARNING: output still looks like "${detectedLang}" but target was "${targetLabel}". The notes may not be fully translated.`,
           );
         }
 
         const result: FormatResult = {
-          prose,
+          prose: finalProse,
           tokens: requestTokens,
           model: llm.model ?? "default",
           provider: llm.provider,
@@ -252,9 +302,10 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
           attempts,
           outputTokens,
           costUsd,
-          apiCalls,
-          detectedLang: guess.lang,
+          apiCalls: apiCalls + extraCalls,
+          detectedLang,
           languageMismatch,
+          translationRetried,
           overBudget,
         };
         recordCost({
