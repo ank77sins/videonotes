@@ -1,6 +1,7 @@
 import type { NotesDocument, NotesSection } from "../../lib/types";
 import { countTokens } from "../tokens";
 import { notesToReviewText, reviewTextToNotes } from "./notes-text";
+import { assessProse, stripModelTokens } from "./prose-cleaner";
 
 /**
  * Final AI review pass.
@@ -167,7 +168,18 @@ export async function reviewNotes(notes: NotesDocument, options: ReviewOptions):
 
     try {
       const result = await options.runChunk(input);
-      if (result.trim()) text = result;
+      const cleaned = stripModelTokens(result);
+      const quality = assessProse(cleaned);
+      if (quality.ok && cleaned.trim()) {
+        text = cleaned;
+      } else if (!quality.ok) {
+        failures++;
+        options.onLog?.(
+          `[REVIEW] Part ${index + 1}/${chunks.length} came back unusable (${
+            quality.reason ?? "unknown"
+          }); keeping the unreviewed text for this part.`,
+        );
+      }
     } catch (error) {
       failures++;
       options.onLog?.(

@@ -8,7 +8,7 @@ import { countTokens } from "../tokens";
 import { estimateCost, recordCost } from "./cost";
 import { buildMasterPrompt } from "../prompts/master-prompt";
 import { REVIEW_PROMPT } from "../notes/review";
-import { cleanProseMarkdown } from "../notes/prose-cleaner";
+import { assessProse, cleanProseMarkdown, stripModelTokens } from "../notes/prose-cleaner";
 import { getDepthTier } from "../config/depth-tiers";
 import { detectLanguageWithConfidence, normalizeLang } from "../fetch/language-detect";
 import { DETECTABLE_LANGUAGES, resolveTargetLanguage } from "../config/languages";
@@ -284,22 +284,31 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
         const prose = await complete(llm, messages, { temperature: 0.2, maxTokens });
         if (!prose.trim()) throw new ApiCallError("[API] The model returned an empty response → retry the job, or pick a different model.");
 
+        // Strip leaked control tokens ("<|channel>thought <channel|>") BEFORE
+        // any language detection or quality check, otherwise the token soup
+        // corrupts the language sample and hides the real problem.
+        const deTokened = stripModelTokens(prose);
+        if (!deTokened.trim()) {
+          throw new ApiCallError("[API] The model returned only control tokens and no notes.");
+        }
+
         const isWrongLanguage = (text: string): { wrong: boolean; lang: string } => {
           if (!targetDetectable || targetBase === "und") return { wrong: false, lang: "und" };
           // Headings are where untranslated source-script text usually survives,
           // so include them in the sample and scan the whole document for
           // foreign-script residue instead of only the first 800 characters.
-          const sample = `${headingSample(text)} ${text}`.slice(0, 4000);
+          const clean = stripModelTokens(text);
+          const sample = `${headingSample(clean)} ${clean}`.slice(0, 4000);
           const g = detectLanguageWithConfidence(sample);
           let wrong = normalizeLang(g.lang) !== targetBase && g.confidence >= 0.45;
-          if (!wrong && LATIN_TARGET_LANGS.has(targetBase) && foreignScriptCount(text) >= 3) {
+          if (!wrong && LATIN_TARGET_LANGS.has(targetBase) && foreignScriptCount(clean) >= 3) {
             wrong = true;
           }
           return { wrong, lang: g.lang };
         };
 
-        let finalProse = prose;
-        let { wrong: languageMismatch, lang: detectedLang } = isWrongLanguage(prose);
+        let finalProse = deTokened;
+        let { wrong: languageMismatch, lang: detectedLang } = isWrongLanguage(deTokened);
         let translationRetried = false;
         let extraCalls = 0;
         let retryInputTokens = 0;
@@ -307,35 +316,47 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
         let retryCostUsd = 0;
 
         if (languageMismatch && options.enforceTranslation !== false) {
-          const excerpt = prose.slice(0, 4000);
+          // Send a COMPACT, self-contained translation request. Appending the
+          // excerpt to the original messages re-sends the whole ~12k masterpack
+          // and blows the 14k cap, which is why translation was being skipped
+          // and the notes shipped in the wrong language.
+          const excerpt = deTokened.slice(0, 7000);
           const instruction =
-            `Your previous answer was not fully in ${targetLabel}. Rewrite the ENTIRE notes in ${targetLabel}. ` +
-            `Translate every sentence and every heading; do not transliterate and do not leave source-script words. ` +
-            `Keep the same structure and timestamps.`;
-          const retryTokens = requestTokens + countTokens(excerpt) + countTokens(instruction);
+            `Translate the following study notes into ${targetLabel}. ` +
+            `Translate every sentence and every heading. Do not transliterate, do not summarise, ` +
+            `do not add commentary, and do not leave source-script words. Keep the Markdown structure and timestamps exactly. ` +
+            `Output only the translated Markdown.\n\n` +
+            excerpt;
+          const retryTokens = countTokens(instruction);
           if (retryTokens > MAX_INPUT_TOKENS_PER_CALL) {
             options.onLog?.(
-              `[API] Output looks like "${detectedLang}" but the target is "${targetLabel}"; the translation retry would need ~${retryTokens} tokens (over the ${MAX_INPUT_TOKENS_PER_CALL} cap), so it was skipped. The notes may not be fully translated.`,
+              `[API] Output looks like "${detectedLang}" but the target is "${targetLabel}"; even a compact translation request needs ~${retryTokens} tokens (over the ${MAX_INPUT_TOKENS_PER_CALL} cap), so it was skipped.`,
             );
           } else {
             options.onLog?.(
               `[API] Output looks like "${detectedLang}" but the target is "${targetLabel}" — re-asking the model to translate.`,
             );
             try {
-              const retryMessages = [
-                ...messages,
-                { role: "assistant" as const, content: excerpt },
-                { role: "user" as const, content: instruction },
-              ];
-              const retried = await complete(llm, retryMessages, { temperature: 0.1, maxTokens });
+              const retried = await complete(
+                llm,
+                [
+                  {
+                    role: "system" as const,
+                    content: `You translate study notes into ${targetLabel}. Output only the translated Markdown.`,
+                  },
+                  { role: "user" as const, content: instruction },
+                ],
+                { temperature: 0.1, maxTokens },
+              );
               extraCalls = 1;
               translationRetried = true;
               retryInputTokens = retryTokens;
               retryOutputTokens = outputTokens;
               retryCostUsd = estimateCost(retryInputTokens, retryOutputTokens);
-              if (retried.trim()) {
-                finalProse = retried;
-                const second = isWrongLanguage(retried);
+              const retriedClean = stripModelTokens(retried);
+              if (retriedClean.trim()) {
+                finalProse = retriedClean;
+                const second = isWrongLanguage(retriedClean);
                 languageMismatch = second.wrong;
                 detectedLang = second.lang;
               }
@@ -348,14 +369,30 @@ export async function formatMasterpack(options: FormatOptions): Promise<FormatRe
         }
 
         if (languageMismatch) {
-          options.onLog?.(
-            `[API] WARNING: output still looks like "${detectedLang}" but target was "${targetLabel}". The notes may not be fully translated.`,
+          // If it is STILL the wrong language after a retry, this output is not
+          // usable. Fail the attempt so a different model is tried, and
+          // ultimately fall back to clean local notes instead of shipping
+          // untranslated text.
+          throw new ApiCallError(
+            `[API] Output is in "${detectedLang}" but the target is "${targetLabel}" and translation did not fix it.`,
           );
         }
 
         const totalCostUsd = costUsd + retryCostUsd;
         const totalOutputTokens = outputTokens + retryOutputTokens;
         const cleanedProse = cleanProseMarkdown(finalProse);
+        const quality = assessProse(cleanedProse, {
+          targetIsLatin: LATIN_TARGET_LANGS.has(targetBase),
+          raw: finalProse,
+        });
+        if (!quality.ok) {
+          // Unusable output (control tokens, echoed masterpack, no readable
+          // text). Treat it as a failed attempt so the caller can move to the
+          // next model, and ultimately fall back to the clean local notes.
+          throw new ApiCallError(
+            `[API] The model returned unusable output: ${quality.reason ?? "unknown"}.`,
+          );
+        }
 
         const result: FormatResult = {
           prose: cleanedProse,
@@ -495,6 +532,14 @@ export async function reviewChunk(options: ReviewChunkOptions): Promise<ReviewCh
         const prose = await complete(llm, messages, { temperature: 0.15, maxTokens });
         if (!prose.trim()) throw new ApiCallError("[REVIEW] The model returned an empty response.");
 
+        const cleaned = stripModelTokens(prose);
+        const quality = assessProse(cleaned, { targetIsLatin: true, raw: prose });
+        if (!quality.ok) {
+          throw new ApiCallError(
+            `[REVIEW] The model returned unusable output: ${quality.reason ?? "unknown"}.`,
+          );
+        }
+
         recordCost({
           at: new Date().toISOString(),
           videoId: options.videoId,
@@ -507,7 +552,7 @@ export async function reviewChunk(options: ReviewChunkOptions): Promise<ReviewCh
         });
 
         return {
-          text: prose,
+          text: cleaned,
           tokens: requestTokens,
           outputTokens,
           costUsd,

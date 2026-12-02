@@ -1,6 +1,7 @@
 import type { Masterpack } from "./types";
 import type { NotesBlock, NotesDocument, NotesSection, NotesSubsection } from "../lib/types";
 import { formatTimestamp } from "../lib/youtube/url";
+import { stripModelTokens } from "./notes/prose-cleaner";
 
 function cleanInline(text: string): string {
   return text
@@ -28,7 +29,7 @@ export interface ProseSection {
 }
 
 export function parseProseMarkdown(markdown: string): ProseSection[] {
-  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  const lines = stripModelTokens(markdown).replace(/\r\n/g, "\n").split("\n");
   const sections: ProseSection[] = [];
   let current: ProseSection | null = null;
   let currentSub: { heading: string; timestamp?: number; bullets: string[] } | null = null;

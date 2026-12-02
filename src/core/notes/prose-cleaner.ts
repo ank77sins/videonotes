@@ -13,9 +13,46 @@ import { stripMetaCommentary } from "../scrub/meta-commentary";
  * removes framing, so a paragraph that is already factual is left untouched.
  */
 
+/**
+ * Some models leak their internal control/reasoning tokens into the answer,
+ * e.g. "<|channel>thought <channel|>" or "<|endoftext|>". Left alone these end
+ * up as body text in the PDF, so strip them before anything else runs.
+ */
+const THOUGHT_LOOP =
+  /(?:<\|channel\|?>|<channel\|>|<\/?channel>)\s*(?:thought)?\s*(?:<\|channel\|?>|<channel\|>|<\/?channel>)/gi;
+const CONTROL_TOKEN = /<\|[^>\n]{0,40}\|?>/g;
+const LONE_CHANNEL = /<\/?channel\|?>/gi;
+const LONE_THOUGHT_TAG = /<\/?\|?thought\|?>/gi;
+
+/** Removes model control tokens and reasoning markers from raw output. */
+export function stripModelTokens(text: string): string {
+  if (!text) return "";
+  let out = text;
+  for (let i = 0; i < 4; i++) {
+    const next = out.replace(THOUGHT_LOOP, " ");
+    if (next === out) break;
+    out = next;
+  }
+  out = out.replace(CONTROL_TOKEN, " ").replace(LONE_CHANNEL, " ").replace(LONE_THOUGHT_TAG, " ");
+  out = out
+    .split("\n")
+    .filter((line) => line.trim() && !/^[\s\-*<|>/]*(?:thought)?[\s\-*<|>/]*$/i.test(line))
+    .join("\n");
+  return out.replace(/[ \t]{2,}/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/** True when the text still carries model control tokens. */
+export function hasModelTokens(text: string): boolean {
+  return /<\|[^>\n]{0,40}\|?>|<channel\|>|<\/?channel>/i.test(text);
+}
+
+/** True when the model echoed the raw masterpack back instead of writing notes. */
+export function isMasterpackDump(text: string): boolean {
+  return /#\s*VIDEONOTES MASTERPACK|^TITLE:.*$/im.test(text) || /\bCOMPRESSION:\s*\d/i.test(text) || /\bFLUFF REMOVED:/i.test(text);
+}
+
 const META_SUBJECTS =
   "speaker|teacher|instructor|professor|presenter|lecturer|narrator|discussion|section|video|lecture|lesson|part|chapter|author|host|clip|course";
-
 const META_VERBS =
   "discusses|discussed|focuses on|focuses|centers on|centres on|covers|covered|addresses|addressed|" +
   "mentions|mentioned|explains|explained|notes|noted|describes|described|examines|examined|" +
@@ -151,7 +188,7 @@ function cleanProseLine(line: string): string {
  * bullets have meta-commentary removed.
  */
 export function cleanProseMarkdown(markdown: string): string {
-  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  const lines = stripModelTokens(markdown).replace(/\r\n/g, "\n").split("\n");
   const out: string[] = [];
 
   for (const raw of lines) {
@@ -170,4 +207,45 @@ export function cleanProseMarkdown(markdown: string): string {
   }
 
   return out.join("\n").replace(/\n{3,}/g, "\n\n");
+}
+
+const LATIN_LETTER = /[A-Za-z]/g;
+const NON_LATIN_LETTER =
+  /[\u0400-\u04FF\u0590-\u05FF\u0600-\u06FF\u0900-\u097F\u0980-\u09FF\u0A00-\u0A7F\u0A80-\u0AFF\u0B00-\u0B7F\u0B80-\u0BFF\u0C00-\u0C7F\u0C80-\u0CFF\u0D00-\u0D7F\u0E00-\u0E7F\u0E80-\u0EFF\u1000-\u109F\u10A0-\u10FF\u1100-\u11FF\u1780-\u17FF\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]/g;
+
+export interface ProseQuality {
+  ok: boolean;
+  reason?: string;
+}
+
+/**
+ * Decides whether model output is usable at all. This is the last line of
+ * defence against shipping a broken PDF: a control-token soup, an echoed
+ * masterpack, or output with no readable text is rejected so the caller can
+ * fall back to the clean local notes. Language mismatch is handled separately
+ * by the translation retry, so it is only reported as a soft signal here.
+ */
+export function assessProse(
+  markdown: string,
+  options: { targetIsLatin?: boolean; raw?: string } = {},
+): ProseQuality {
+  const raw = options.raw ?? markdown;
+  if (hasModelTokens(raw)) return { ok: false, reason: "the model leaked control tokens" };
+  if (isMasterpackDump(markdown)) return { ok: false, reason: "the model echoed the masterpack instead of writing notes" };
+
+  const body = markdown
+    .replace(/^\s*#{1,6}\s+/gm, "")
+    .replace(/\[[\d:]+\s*[-–]\s*[\d:]+\]/g, "")
+    .replace(/https?:\/\/\S+/g, "");
+  const latin = (body.match(LATIN_LETTER) ?? []).length;
+  const foreign = (body.match(NON_LATIN_LETTER) ?? []).length;
+
+  if (body.trim().length > 200 && latin + foreign < 30) {
+    return { ok: false, reason: "the output has almost no readable text" };
+  }
+  if (options.targetIsLatin && latin + foreign > 120 && foreign / (latin + foreign) > 0.85) {
+    return { ok: false, reason: "the output is almost entirely in the source script" };
+  }
+
+  return { ok: true };
 }

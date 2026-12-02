@@ -96,21 +96,26 @@ describe("translation retry", () => {
     expect(result.prose).toContain("यह");
   });
 
-  test("keeps the first answer and warns when the retry is still wrong", async () => {
+  test("rejects the output when the retry is still in the wrong language", async () => {
     calls = 0;
     resetApiCallCount();
     responder = () => SPANISH;
 
-    const result = await formatMasterpack({
-      config: makeConfig(),
-      masterpack: makeMasterpack(),
-      depth: "brief",
-      targetLang: "hi",
-    });
+    let threw = false;
+    try {
+      await formatMasterpack({
+        config: makeConfig(),
+        masterpack: makeMasterpack(),
+        depth: "brief",
+        targetLang: "hi",
+      });
+    } catch {
+      threw = true;
+    }
 
+    expect(threw).toBe(true);
+    // One original call plus one compact translation retry.
     expect(calls).toBe(2);
-    expect(result.translationRetried).toBe(true);
-    expect(result.languageMismatch).toBe(true);
   });
 
   test("does not retry when the target language is undetectable", async () => {
@@ -130,23 +135,29 @@ describe("translation retry", () => {
     expect(result.apiCalls).toBe(1);
   });
 
-  test("skips the retry when it would exceed the 14000-token cap", async () => {
+  test("uses a compact retry that fits the cap even for a huge document", async () => {
     calls = 0;
     resetApiCallCount();
-    const longWrong = SPANISH.repeat(40);
-    responder = () => longWrong;
+    responder = () => SPANISH.repeat(40);
 
+    // A 12.5k-token input used to make the retry exceed the 14k cap and be
+    // skipped, shipping untranslated notes. The compact retry only resends a
+    // short excerpt, so it now runs — and rejects the still-wrong answer.
     const bigText = Array.from({ length: 12500 }, () => "palabra").join(" ");
-    const result = await formatMasterpack({
-      config: makeConfig(),
-      masterpack: makeMasterpack(),
-      text: bigText,
-      depth: "brief",
-      targetLang: "hi",
-    });
+    let threw = false;
+    try {
+      await formatMasterpack({
+        config: makeConfig(),
+        masterpack: makeMasterpack(),
+        text: bigText,
+        depth: "brief",
+        targetLang: "hi",
+      });
+    } catch {
+      threw = true;
+    }
 
-    expect(calls).toBe(1);
-    expect(result.translationRetried).toBe(false);
-    expect(result.languageMismatch).toBe(true);
+    expect(threw).toBe(true);
+    expect(calls).toBe(2);
   });
 });

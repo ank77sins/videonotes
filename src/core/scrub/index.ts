@@ -4,6 +4,7 @@ import { normalizeBlocks } from "./normalize";
 import { stripFillers } from "./fluff";
 import { stripMetaCommentary } from "./meta-commentary";
 import { dedupeBlocks } from "./dedupe";
+import { dropRollCall } from "./rollcall";
 
 export function scrub(video: FetchedVideo): ScrubResult {
   const trimmed = trimSponsors(video.segments, video.sponsorRanges);
@@ -21,7 +22,9 @@ export function scrub(video: FetchedVideo): ScrubResult {
     })
     .filter((block) => block.text.length >= 20);
 
-  const { blocks, removed: duplicateLines } = dedupeBlocks(defluffed);
+  // Remove attendance/roll-call chatter before it can become a "topic".
+  const withoutRollCall = dropRollCall(defluffed);
+  const { blocks, removed: duplicateLines } = dedupeBlocks(withoutRollCall.blocks);
 
   return {
     blocks,

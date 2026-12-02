@@ -48,10 +48,27 @@ const LEADING_FILLER = /^(?:so|and|but|now|okay|ok|alright|well|then|also|yes|ye
  * full of them, and they used to become the bullets of the final PDF.
  */
 const FILLER_SENTENCE =
-  /^(?:hello|hey\b|hi\b|good (?:morning|afternoon|evening)|thank|thanks|please|sir\b|everyone\b|brother\b|i hope|i am|i have|i will|i want|i need|we are|we will|we have|you need|you can|you should|you have|let'?s|let us|are you|is it|shall we|can you|could you|do you|did you|will you|watch the video|go and watch|bring|sit\b|keep yourself|write it|come on|look at)/i;
+  /^(?:hello|hey\b|hi\b|good (?:morning|afternoon|evening)|thank|thanks|please|sir\b|everyone\b|brother\b|i hope|i am|i have|i will|i want|i need|we are|we will|we have|you need|you can|you should|you have|let'?s|let us|are you|is it|shall we|can you|could you|do you|did you|will you|watch the video|go and watch|bring|sit\b|keep yourself|write it|come on|look at|नमस्कार|नमस्ते|हैलो|धन्यवाद|कृपया|ठीक है|चलिए|तो चलिए|आज हम|आज हम लोग|सभी को|क्या आप|सुन रहे|आ रही है|कंफर्म)/i;
 
 const FACT_KEYWORDS =
   /\b(act|article|section|battle|dynasty|empire|sultanate|kingdom|built|founded|introduced|defeated|ruled|established|constructed|revenue|tax|policy|reform|treaty|invasion|administration|architecture|temple|mosque|fort|monument|title|post|governor|court|system|law|movement)\b/i;
+
+/**
+ * Roll-call sentences are short runs of names and numbers ("Jyoti, Nikhil,
+ * Ishan Dubey 13, Saurav 12") with no study vocabulary.
+ */
+function looksLikeRollCall(sentence: string): boolean {
+  const tokens = sentence
+    .split(/\s+/)
+    .map((token) => token.replace(/^[^\p{L}\p{N}\p{M}]+|[^\p{L}\p{N}\p{M}]+$/gu, ""))
+    .filter(Boolean);
+  if (!tokens.length) return false;
+  const shortNumbers = tokens.filter((token) => /^\d{1,2}$/.test(token)).length;
+  const hasStudyWord = FACT_KEYWORDS.test(sentence) || /\b(?:1[0-9]{3}|20[0-9]{2})\b/.test(sentence);
+  if (shortNumbers >= 2 && shortNumbers / tokens.length >= 0.1 && !hasStudyWord) return true;
+  if (shortNumbers >= 3 && tokens.length <= 30 && !hasStudyWord) return true;
+  return false;
+}
 
 function cleanSentence(sentence: string): string {
   return sentence
@@ -81,6 +98,7 @@ export function candidateSentences(text: string): string[] {
     .filter((sentence) => sentence.length >= 30)
     .filter((sentence) => sentence.split(/\s+/).length >= 5)
     .filter((sentence) => !FILLER_SENTENCE.test(sentence))
+    .filter((sentence) => !looksLikeRollCall(sentence))
     .flatMap((sentence) => hardSplit(sentence));
 }
 

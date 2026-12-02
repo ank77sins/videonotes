@@ -16,6 +16,18 @@ const NOISE = `coming everyone everybody voice voices please shall class classes
 );
 for (const word of NOISE) STOPWORDS.add(word);
 
+/**
+ * Hindi/Hinglish classroom filler. Devanagari has no capitalisation signal, so
+ * these function words and greetings must be filtered explicitly or they become
+ * chapter titles ("आवाज चलिए", "टॉपर्स बैच").
+ */
+const HI_NOISE = `है हैं था थे थी को में से का की के और ये यह वो वह क्या कि तो भी नहीं हाँ हां पर अब आज हम आप तुम मैं कर करने करते करता हुआ हुई हो होता होती वाले वाली वाला जो कौन कितना कितने बताओ बताओ बता दूं रहा रही रहे सकते सकता गया गई गए दिया दी लिया ली हमें आपको इसे उसे इसका उसका जैसे वैसे फिर भाई सर मैडम दोस्तों सभी सबको आवाज़ आवाज चलिए हेलो नमस्कार नमस्ते धन्यवाद कृपया ठीक अच्छा बढ़िया गुड गुड मॉर्निंग मॉर्निंग शुभ क्लास क्लासेस बैच टॉपर्स टॉपिक टॉपिक्स स्टार्टिंग स्टार्ट करते हैं आते हैं वाले हैं देखते हैं समझते हैं पढ़ते हैं बोलते हैं सुनते हैं प्रॉपर कंफर्म ऑफर ऑफर्स दिवाली वीडियो चैनल सब्सक्राइब लाइक शेयर कमेंट`.split(
+  /\s+/,
+);
+for (const word of HI_NOISE) {
+  if (word) STOPWORDS.add(word.normalize("NFC"));
+}
+
 const FILLER_SUFFIX = /(?:ly)$/i;
 
 function normalise(word: string): string {
