@@ -54,6 +54,15 @@ const FACT_KEYWORDS =
   /\b(act|article|section|battle|dynasty|empire|sultanate|kingdom|built|founded|introduced|defeated|ruled|established|constructed|revenue|tax|policy|reform|treaty|invasion|administration|architecture|temple|mosque|fort|monument|title|post|governor|court|system|law|movement)\b/i;
 
 /**
+ * Classroom lectures are often a run of MCQs. The question, its options and its
+ * answer must survive as bullets in the order they were spoken, or the model
+ * cannot rebuild the question block. These sentences otherwise score low (no
+ * year, no "act"/"article" keyword) and were the first thing dropped.
+ */
+const QUESTION_SENTENCE =
+  /(?:\?|क्वेश्चन|प्रश्न|\bquestion\b|ऑप्शन|\boption\b|करेक्ट\s+आंसर|सही\s+उत्तर|correct\s+answer|right\s+answer)/i;
+
+/**
  * Roll-call sentences are short runs of names and numbers ("Jyoti, Nikhil,
  * Ishan Dubey 13, Saurav 12") with no study vocabulary.
  */
@@ -84,6 +93,9 @@ function scoreSentence(sentence: string): number {
   if (/\d/.test(sentence)) score += 3;
   if (/\b(?:1[0-9]{3}|20[0-9]{2})\b/.test(sentence)) score += 2;
   if (FACT_KEYWORDS.test(sentence)) score += 2;
+  // A question, an option list and an answer are the highest-value material a
+  // lecture of this kind contains: they are literally the exam questions.
+  if (QUESTION_SENTENCE.test(sentence)) score += 8;
   const words = sentence.split(/\s+/);
   const properNouns = words.filter((word, index) => index > 0 && /^[A-Z][a-z]+$/.test(word)).length;
   score += Math.min(3, properNouns);
@@ -93,10 +105,15 @@ function scoreSentence(sentence: string): number {
 }
 
 export function candidateSentences(text: string): string[] {
-  return (text.replace(/>>/g, " ").match(/[^.!?]+[.!?]*/g) ?? [text])
+  // Hindi ASR often ends sentences with the danda (।) and not ".", so both must
+  // terminate a sentence or the whole lecture becomes one giant bullet.
+  return (text.replace(/>>/g, " ").match(/[^.!?।]+[.!?।]*/g) ?? [text])
     .map(cleanSentence)
-    .filter((sentence) => sentence.length >= 30)
-    .filter((sentence) => sentence.split(/\s+/).length >= 5)
+    .filter((sentence) => {
+      // Questions and their options can be short; ordinary chatter must not be.
+      if (QUESTION_SENTENCE.test(sentence)) return sentence.length >= 12 && sentence.split(/\s+/).length >= 2;
+      return sentence.length >= 30 && sentence.split(/\s+/).length >= 5;
+    })
     .filter((sentence) => !FILLER_SENTENCE.test(sentence))
     .filter((sentence) => !looksLikeRollCall(sentence))
     .flatMap((sentence) => hardSplit(sentence));
@@ -123,6 +140,37 @@ export function pickKeyPoints(pool: { text: string; order: number }[], limit: nu
     .slice(0, limit)
     .sort((a, b) => a.order - b.order)
     .map((item) => item.text);
+}
+
+/**
+ * Selection for question lectures: every question, option and answer line is
+ * kept regardless of the limit, and the remaining slots are filled with the
+ * fact-richest sentences. Losing an answer is worse than a slightly longer
+ * section, because the answer is the thing the student needs.
+ */
+export function pickQuestionKeyPoints(
+  pool: { text: string; order: number }[],
+  limit: number,
+): string[] {
+  const unique: { text: string; order: number }[] = [];
+  const seen = new Set<string>();
+  for (const item of pool) {
+    const key = item.text.toLowerCase().replace(/\s+/g, " ").trim();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(item);
+  }
+
+  const questionLines = unique.filter((item) => QUESTION_SENTENCE.test(item.text));
+  const rest = unique
+    .filter((item) => !QUESTION_SENTENCE.test(item.text))
+    .sort((a, b) => {
+      const diff = scoreSentence(b.text) - scoreSentence(a.text);
+      return diff !== 0 ? diff : a.order - b.order;
+    })
+    .slice(0, Math.max(0, limit - questionLines.length));
+
+  return [...questionLines, ...rest].sort((a, b) => a.order - b.order).map((item) => item.text);
 }
 
 function titleCase(value: string): string {

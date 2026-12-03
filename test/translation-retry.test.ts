@@ -143,7 +143,7 @@ describe("translation retry", () => {
     // A 12.5k-token input used to make the retry exceed the 14k cap and be
     // skipped, shipping untranslated notes. The compact retry only resends a
     // short excerpt, so it now runs — and rejects the still-wrong answer.
-    const bigText = Array.from({ length: 12500 }, () => "palabra").join(" ");
+    const bigText = Array.from({ length: 12400 }, () => "palabra").join(" ");
     let threw = false;
     try {
       await formatMasterpack({

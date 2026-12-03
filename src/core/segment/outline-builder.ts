@@ -1,6 +1,13 @@
 import type { Chapter, Depth, EmbeddedBlock } from "../types";
-import { extractEntities } from "./entities";
-import { clusterOutline, candidateSentences, pickKeyPoints, type DraftChapter } from "./cluster";
+import { extractEntities, type BlockEntities } from "./entities";
+import {
+  clusterOutline,
+  candidateSentences,
+  pickKeyPoints,
+  pickQuestionKeyPoints,
+  type DraftChapter,
+  type DraftSubtopic,
+} from "./cluster";
 import { chaptersFromYouTube, textTiling, timeChapters } from "./texttiling";
 
 const DEPTH_SETTINGS: Record<
@@ -60,6 +67,115 @@ function fallbackChapters(chapters: Chapter[], blocks: EmbeddedBlock[], depth: D
   }).filter((chapter) => chapter.subtopics.length > 0);
 }
 
+/**
+ * A lecture that is mostly questions. Entity clustering is the wrong shape for
+ * these: it files each sentence under the entity it mentions, so a question,
+ * its options and its answer land in three different subtopics and the model
+ * never sees them together. Such lectures must keep their spoken order.
+ */
+export function looksLikeQuestionLecture(blocks: EmbeddedBlock[]): boolean {
+  if (!blocks.length) return false;
+  let questions = 0;
+  let marks = 0;
+  for (const block of blocks) {
+    questions += (block.text.match(/\?/g) ?? []).length;
+    marks += (block.text.match(/क्वेश्चन|प्रश्न|\bquestion\b/gi) ?? []).length;
+  }
+  return questions >= 8 && (questions + marks) / blocks.length >= 0.15;
+}
+
+/** Words that are never a topic name, even when they look like English terms. */
+const TITLE_NOISE = new Set([
+  "telegram", "pdf", "whatsapp", "youtube", "video", "screen", "paper", "exam",
+  "batch", "class", "channel", "subscribe", "like", "share", "comment", "group",
+  "pdfs", "notes", "lecture", "session", "topic", "question", "questions",
+]);
+
+/** Picks the most specific entity in a chapter as its topic name. */
+function titleFromEntities(
+  chapter: DraftChapter,
+  blocks: EmbeddedBlock[],
+  entities: BlockEntities[],
+): string {
+  const inside = new Set<number>();
+  blocks.forEach((block, index) => {
+    if (block.start >= chapter.timeRange[0] && block.start < chapter.timeRange[1]) inside.add(index);
+  });
+  const counts = new Map<string, number>();
+  for (const entry of entities) {
+    if (!inside.has(entry.blockIdx)) continue;
+    for (const term of entry.entities) {
+      if (TITLE_NOISE.has(term.toLowerCase())) continue;
+      if (term.split(/\s+/).length === 1 && term.length < 4) continue;
+      counts.set(term, (counts.get(term) ?? 0) + 1);
+    }
+  }
+
+  const ranked = [...counts.entries()].sort((a, b) => {
+    const wordDiff = b[0].split(/\s+/).length - a[0].split(/\s+/).length;
+    return wordDiff !== 0 ? wordDiff : b[1] - a[1];
+  });
+
+  // English technical terms ("Concurrent List", "Fundamental Rights") are the
+  // reliable topic names in a Hinglish lecture; Devanagari entity extraction
+  // often yields fragments. Prefer a Latin-script term when one exists.
+  const latin = ranked.find(([term]) => /[A-Za-z]{3,}/.test(term));
+  return (latin ?? ranked[0])?.[0] ?? chapter.chapter;
+}
+
+/**
+ * Chronological outline for question lectures: every block in order, its
+ * sentences kept verbatim, so a question and its answer stay adjacent.
+ */
+function chronologicalChapters(
+  chapters: Chapter[],
+  blocks: EmbeddedBlock[],
+  entities: BlockEntities[],
+  depth: Depth,
+): DraftChapter[] {
+  const settings = DEPTH_SETTINGS[depth];
+  // One question can take three lines (question, options, answer).
+  const keyPoints = Math.max(settings.keyPoints, 8);
+  // ~8 transcript blocks is roughly four minutes: a question and its answer
+  // stay inside the same section, and sections remain readable.
+  const GROUP = 8;
+
+  return chapters
+    .map((chapter, index) => {
+      const inside = blocks.filter(
+        (block) => block.start >= chapter.start_time && block.start < chapter.end_time,
+      );
+
+      const subtopics: DraftSubtopic[] = [];
+      for (let i = 0; i < inside.length; i += GROUP) {
+        const chunk = inside.slice(i, i + GROUP);
+        const pool: { text: string; order: number }[] = [];
+        let order = 0;
+        for (const block of chunk) {
+          for (const sentence of candidateSentences(block.text)) {
+            pool.push({ text: sentence, order: order++ });
+          }
+        }
+        const points = pickQuestionKeyPoints(pool, keyPoints);
+        if (!points.length) continue;
+        subtopics.push({
+          title: "Part",
+          timeRange: [chunk[0].start, chunk[chunk.length - 1].end] as [number, number],
+          keyPoints: points,
+          allMentions: [{ t: chunk[0].start, gist: "mention" }],
+        });
+      }
+
+      return {
+        chapter: chapter.title || `Section ${index + 1}`,
+        timeRange: [chapter.start_time, chapter.end_time] as [number, number],
+        subtopics,
+      };
+    })
+    .filter((chapter) => chapter.subtopics.length > 0)
+    .map((chapter) => ({ ...chapter, chapter: titleFromEntities(chapter, blocks, entities) }));
+}
+
 export function buildOutline(
   blocks: EmbeddedBlock[],
   videoChapters: Chapter[],
@@ -76,6 +192,15 @@ export function buildOutline(
       : timeChapters(blocks);
 
   const entities = extractEntities(blocks, depth === "deep" ? 8 : 6);
+
+  if (looksLikeQuestionLecture(blocks)) {
+    // Keep the spoken order so every question stays next to its options and
+    // answer. Entity clustering would scatter the three across subtopics.
+    let outline = chronologicalChapters(chapters, blocks, entities, depth);
+    const budget = Math.max(24, Math.round(blocks.length * Math.max(settings.sentenceKeep, 0.9)));
+    outline = applyBudget(outline, budget);
+    return { chapters: outline, passingMentions: 0, usedYouTubeChapters };
+  }
 
   const clustered = clusterOutline(chapters, blocks, entities, {
     keyPointsPerSubtopic: settings.keyPoints,

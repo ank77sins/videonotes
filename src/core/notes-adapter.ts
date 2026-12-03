@@ -338,8 +338,11 @@ function dedupe(items: string[]): string[] {
 /**
  * Condenses one notes section into revision lines: facts stay, MCQ option lists
  * collapse into "Q: … → Answer: …" so the cheatsheet is scannable.
+ *
+ * Paragraphs are deliberately excluded: the revision part must be scannable,
+ * and copying the paragraphs is what made Part 2 a duplicate of Part 1.
  */
-function condenseSection(section: NotesSection): string[] {
+function condenseSection(section: NotesSection, limit = 8): string[] {
   const out: string[] = [];
   let pendingQuestion: string | null = null;
 
@@ -370,9 +373,7 @@ function condenseSection(section: NotesSection): string[] {
         const question = QUESTION_LINE.exec(text);
         if (question) {
           pendingQuestion = `Q: ${question[1].replace(/\s+/g, " ").trim()}`;
-          continue;
         }
-        out.push(text);
       }
     } else if (block.type === "bullets") {
       block.items.forEach(handleBullet);
@@ -391,7 +392,7 @@ function condenseSection(section: NotesSection): string[] {
     facts.forEach(handleBullet);
   }
 
-  return dedupe(out).slice(0, 12);
+  return dedupe(out).slice(0, limit);
 }
 
 /**
@@ -404,8 +405,14 @@ export function buildRevisionSections(notes: NotesDocument): NotesSection[] {
     (section) => section.part !== "revision" && !/^key takeaways$/i.test(section.heading),
   );
   const sections: NotesSection[] = [];
+  const seen = new Set<string>();
   for (const section of source) {
-    const facts = condenseSection(section);
+    const facts = condenseSection(section).filter((fact) => {
+      const key = fact.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
     if (!facts.length) continue;
     sections.push({
       heading: section.heading,

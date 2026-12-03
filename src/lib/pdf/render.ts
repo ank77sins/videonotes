@@ -409,7 +409,12 @@ function drawContents(
 
     const i = row.index;
     const section = sections[i];
-    const label = `${i + 1}.  ${section.heading}`;
+    // The number is drawn in its own column, so the label must not repeat it.
+    const timestamp =
+      includeTimestamps && section.timestamp !== undefined
+        ? `  (${formatTimestamp(section.timestamp)})`
+        : "";
+    const label = `${section.heading}${timestamp}`;
     const pageLabel = String(pageOf[i] ?? 0);
     const y = doc.y;
 
@@ -435,19 +440,6 @@ function drawContents(
       size: 10.5,
       color: COLORS.body,
     });
-
-    if (includeTimestamps && section.timestamp !== undefined) {
-      const ts = formatTimestamp(section.timestamp);
-      doc.font(fonts.body).fontSize(8);
-      const tsWidth = doc.widthOfString(ts);
-      writeText(doc, fonts, ts, {
-        x: PAGE.margin + CONTENT_WIDTH - pageWidth - tsWidth - 14,
-        y: y + 1.5,
-        width: tsWidth,
-        size: 8,
-        color: COLORS.faint,
-      });
-    }
 
     const dotsStart = PAGE.margin + Math.min(labelWidth, maxLabel) + 8;
     const dotsEnd = PAGE.margin + CONTENT_WIDTH - pageWidth - 8;
@@ -1149,7 +1141,6 @@ export async function renderPdf(input: RenderInput): Promise<void> {
       );
       currentPart = part;
     }
-    pageOf[index] = doc.bufferedPageRange().count - firstBodyIndex + 1;
     sectionHeading(
       doc,
       fonts,
@@ -1157,6 +1148,9 @@ export async function renderPdf(input: RenderInput): Promise<void> {
       section.heading,
       options.includeTimestamps ? section.timestamp : undefined,
     );
+    // The heading may itself have started a new page, so read the page number
+    // after drawing it rather than before.
+    pageOf[index] = doc.bufferedPageRange().count - firstBodyIndex + 1;
     if (section.blocks?.length) renderBlocks(doc, fonts, section.blocks);
     else section.bullets.forEach((item) => bullet(doc, fonts, item));
     renderSubsections(doc, fonts, section.subsections);

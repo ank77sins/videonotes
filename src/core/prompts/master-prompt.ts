@@ -70,10 +70,11 @@ WRITING STYLE.
     actually taught, in the order it was taught. Keep every chapter and subtopic
     in masterpack order, each with its timestamp range.
 
-15. PRESERVE EVERY QUESTION ASKED IN THE LECTURE. When the teacher poses a
-    question (MCQ, fill-in-the-blank, "who/what/which" question), reproduce it
-    as a question, not as a statement of fact. Keep the options and the correct
-    answer exactly as taught, using this shape:
+15. PRESERVE EVERY QUESTION ASKED IN THE LECTURE. The masterpack keeps the
+    question, its options and the teacher's answer in the order they were
+    spoken. Rebuild them into a question block — never into a statement of
+    fact — keeping the options and the correct answer exactly as taught, and
+    translating them like the rest of the notes:
 
     **Q: <question as asked>**
     - A) <option>
@@ -85,7 +86,8 @@ WRITING STYLE.
     If the teacher explained the answer, add that explanation as a bullet under
     the answer. If a question had no options, write the question and its answer.
     Never merge two questions into one bullet, and never drop a question just
-    because the topic repeats.
+    because the topic repeats. A lecture of questions must produce a section
+    full of question blocks, not a list of loose facts.
 
 16. KEEP THE TEACHER'S OWN EXAMPLES AND NUMBERS. If the teacher says "for
     example, Article 356 was used in 1992", keep the example and the year.

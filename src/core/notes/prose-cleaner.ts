@@ -57,7 +57,33 @@ const META_VERBS =
   "discusses|discussed|focuses on|focuses|centers on|centres on|covers|covered|addresses|addressed|" +
   "mentions|mentioned|explains|explained|notes|noted|describes|described|examines|examined|" +
   "highlights|highlighted|talks about|goes over|works through|deals with|is about|is discussing|" +
-  "is covering|is explaining|will discuss|will cover|says|said|states|stated|tells us|told us";
+  "is covering|is explaining|will discuss|will cover|says|said|states|stated|tells us|told us|" +
+  "begins|opens|starts|introduces|provides|analyses|analyzes";
+
+/**
+ * Openers that describe the lesson instead of teaching it. The model writes
+ * these constantly ("Discussion on the Concurrent List…", "Comprehensive
+ * coverage of Fundamental Rights…", "The lecture begins with…"), and they add
+ * no facts — the bullet beneath them already carries the content. Whole
+ * sentences that start this way are dropped, not rewritten.
+ */
+const FRAMING_LEAD = new RegExp(
+  "^(?:" +
+    String.raw`(?:(?:a|an|the)\s+)?(?:comprehensive|detailed|brief|short|quick|thorough|general|basic)?\s*` +
+    String.raw`(?:discussion|analysis|overview|explanation|summary|introduction|review|coverage|examination)\s+(?:of|on|about|to|into)\b` +
+    String.raw`|(?:the|this)\s+(?:lecture|video|speaker|teacher|instructor|professor|presenter|narrator|session|discussion|section|part|topic|chapter|lesson)\s+` +
+    String.raw`(?:begins|opens|starts|introduces|kicks\s+off|continues)\b` +
+    String.raw`|(?:this|the)\s+(?:section|part|topic|chapter|video|lecture|lesson)\s+(?:covers|discusses|explains|describes|focuses|deals|introduces|provides|examines|analyses|analyzes|looks\s+at|talks\s+about)\b` +
+    String.raw`|(?:in|on)\s+this\s+(?:video|lecture|section|part|topic|chapter|lesson)\b` +
+    String.raw`|(?:we|i)\s+(?:will|shall|are\s+going\s+to|'ll)\s+(?:discuss|cover|look\s+at|examine|explain|learn|see)\b` +
+  ")",
+  "i",
+);
+
+/** True when a sentence only frames the lesson and carries no fact of its own. */
+export function isFramingSentence(sentence: string): boolean {
+  return FRAMING_LEAD.test(sentence.trim());
+}
 
 const META_SENTENCE = new RegExp(
   `^(?:the|this|that)\\s+(?:${META_SUBJECTS})\\s+(?:${META_VERBS})\\s+(.+)$`,
@@ -176,7 +202,11 @@ function cleanProseLine(line: string): string {
   const { text } = stripMetaCommentary(body);
   const sentences = splitSentences(text)
     .map(deMetaSentence)
-    .filter(Boolean);
+    .filter(Boolean)
+    // "Discussion on the Concurrent List…" / "Comprehensive coverage of…"
+    // describe the lesson instead of teaching it. The bullets below already
+    // carry the content, so drop the framing sentence entirely.
+    .filter((sentence) => !isFramingSentence(sentence));
 
   const cleaned = sentences.join(" ").trim();
   if (!cleaned) return "";
