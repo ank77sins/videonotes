@@ -143,6 +143,8 @@ export interface QuizItem {
   options: string[];
   /** Correct option letter (A-D) or the answer text. */
   answer: string;
+  /** Where in the video the question was asked, in seconds. */
+  timestamp?: number;
 }
 
 export interface NotesSubsection {
@@ -158,10 +160,11 @@ export interface NotesSection {
   subsections?: NotesSubsection[];
   /**
    * Which part of the document this section belongs to:
-   * "notes" = faithful, chronological video notes; "revision" = topic-wise
-   * cheatsheet for revision. Undefined is treated as "notes".
+   * "questions" = the question bank (every MCQ the teacher asked, in spoken
+   * order); "notes" = faithful, chronological video notes; "revision" =
+   * topic-wise cheatsheet for revision. Undefined is treated as "notes".
    */
-  part?: "notes" | "revision";
+  part?: "questions" | "notes" | "revision";
 }
 
 export interface NotesDocument {

@@ -83,6 +83,9 @@ export function notesToReviewText(notes: NotesDocument): string {
 
   for (const section of notes.sections) {
     if (/^key takeaways$/i.test(section.heading)) continue;
+    // The question bank is not prose and must not be rewritten by the editor:
+    // a wrong "fix" here would corrupt a question or its answer.
+    if (section.part === "questions") continue;
     lines.push("");
     lines.push(headingLine("##", section.heading, section.timestamp));
 

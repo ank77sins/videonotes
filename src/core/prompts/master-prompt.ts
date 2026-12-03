@@ -70,48 +70,69 @@ WRITING STYLE.
     actually taught, in the order it was taught. Keep every chapter and subtopic
     in masterpack order, each with its timestamp range.
 
-15. PRESERVE EVERY QUESTION ASKED IN THE LECTURE. The masterpack keeps the
-    question, its options and the teacher's answer in the order they were
-    spoken. Rebuild them into a question block — never into a statement of
-    fact — keeping the options and the correct answer exactly as taught, and
-    translating them like the rest of the notes:
+15. THE QUESTION BANK COMES FIRST. The masterpack opens with a "Question Bank"
+    chapter. Each of its key points is one question, written as
+    "Q: … || Options: … || Answer: …". Every such line is a question the
+    teacher asked: output ALL of them, in order, before any topic section, each
+    as its own block in this shape:
 
-    **Q: <question as asked>**
+    ### Q<n>. <question exactly as asked> [<m:ss>]
     - A) <option>
     - B) <option>
     - C) <option>
     - D) <option>
     - **Answer: <letter>) <correct option>**
 
-    If the teacher explained the answer, add that explanation as a bullet under
-    the answer. If a question had no options, write the question and its answer.
-    Never merge two questions into one bullet, and never drop a question just
-    because the topic repeats. A lecture of questions must produce a section
-    full of question blocks, not a list of loose facts.
+    Translate the question, options and answer like the rest of the notes, but
+    keep the meaning and the correct option exactly as taught. If the teacher
+    explained the answer, add that explanation as a bullet under the answer. If
+    a question had no options, still include it with just its answer line.
+    Number the questions Q1, Q2, Q3 … in order. Never merge two questions into
+    one block, never turn a question into a statement of fact, and never drop a
+    question. This bank is the student's practice paper.
 
-16. KEEP THE TEACHER'S OWN EXAMPLES AND NUMBERS. If the teacher says "for
+16. THEN WRITE THE NOTES. After the Question Bank, teach the topics in the same
+    order, with facts, definitions, articles, years and provisions. The topic
+    sections must NOT list the questions again — they explain the subject. Use
+    AT MOST 15 topic sections; merge small adjacent topics that belong together
+    instead of emitting one section per sentence. Every section must be a real
+    topic a student would revise (e.g. "Fundamental Rights", "The Schedules",
+    "Parliament"), never a transcript fragment like "Option Number" or
+    "Morning 9:30".
+
+17. KEEP THE TEACHER'S OWN EXAMPLES AND NUMBERS. If the teacher says "for
     example, Article 356 was used in 1992", keep the example and the year.
 
 OUTPUT FORMAT (Markdown)
 # <video title>
 
-## <Topic as taught> [<start>-<end>]
-<1-2 sentences: what this part of the lecture covers>
-
-- <concrete fact / definition / provision>
-- <concrete fact>
-
-**Q: <question the teacher asked>**
+## Question Bank
+### Q1. <question as asked> [<m:ss>]
 - A) <option>
 - B) <option>
 - C) <option>
 - D) <option>
 - **Answer: <letter>) <correct option>**
 
+### Q2. <question as asked> [<m:ss>]
+- A) <option>
+- B) <option>
+- C) <option>
+- D) <option>
+- **Answer: <letter>) <correct option>**
+
+… every question the teacher asked …
+
+## <Topic as taught> [<start>-<end>]
+<1-2 sentences: what this topic teaches>
+
+- <concrete fact / definition / provision>
+- <concrete fact>
+
 ### <Subtopic as taught> [<start>-<end>]
 - <concrete fact>
 
-Repeat for every chapter, in video order. End with:
+Repeat for every topic, in video order (at most 15 topic sections). End with:
 
 ## Key takeaways
 - <3 to 6 one-line takeaways drawn from the masterpack>

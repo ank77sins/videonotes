@@ -203,10 +203,15 @@ export async function reviewNotes(notes: NotesDocument, options: ReviewOptions):
   const sections = reviewedSections.length ? mergeSections(reviewedSections) : notes.sections;
   const reviewed = failures < chunks.length;
 
+  // The question bank is deliberately left out of the review text (see
+  // notesToReviewText), so re-attach it ahead of the reviewed notes.
+  const questionSections = notes.sections.filter((section) => section.part === "questions");
+  const reviewedWithoutQuestions = sections.filter((section) => section.part !== "questions");
+
   return {
     ...notes,
     summary,
-    sections,
+    sections: [...questionSections, ...reviewedWithoutQuestions],
     keyTakeaways: takeaways.length ? takeaways.slice(0, 12) : notes.keyTakeaways,
     reviewed,
     webVerified: evidenceUsed > 0 ? true : notes.webVerified,

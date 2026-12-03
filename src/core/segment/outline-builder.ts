@@ -1,5 +1,6 @@
 import type { Chapter, Depth, EmbeddedBlock } from "../types";
 import { extractEntities, type BlockEntities } from "./entities";
+import { extractQuestions, questionToLine } from "./question-bank";
 import {
   clusterOutline,
   candidateSentences,
@@ -96,6 +97,7 @@ function titleFromEntities(
   chapter: DraftChapter,
   blocks: EmbeddedBlock[],
   entities: BlockEntities[],
+  index: number,
 ): string {
   const inside = new Set<number>();
   blocks.forEach((block, index) => {
@@ -118,9 +120,14 @@ function titleFromEntities(
 
   // English technical terms ("Concurrent List", "Fundamental Rights") are the
   // reliable topic names in a Hinglish lecture; Devanagari entity extraction
-  // often yields fragments. Prefer a Latin-script term when one exists.
-  const latin = ranked.find(([term]) => /[A-Za-z]{3,}/.test(term));
-  return (latin ?? ranked[0])?.[0] ?? chapter.chapter;
+  // often yields fragments like "मैंन आपक बताय". Prefer a Latin-script term,
+  // and fall back to a neutral title rather than a transcript fragment.
+  const latin = ranked.find(([term]) => /[A-Za-z]{3,}/.test(term) && term.length >= 4);
+  if (latin) return latin[0];
+  // Devanagari entity extraction on ASR text yields fragments ("मैंन आपक बताय"),
+  // which are worse than a neutral title. Number them so review never merges
+  // two unrelated chapters under the same "Topic" heading.
+  return `Topic ${index + 1}`;
 }
 
 /**
@@ -173,7 +180,10 @@ function chronologicalChapters(
       };
     })
     .filter((chapter) => chapter.subtopics.length > 0)
-    .map((chapter) => ({ ...chapter, chapter: titleFromEntities(chapter, blocks, entities) }));
+    .map((chapter, index) => ({
+      ...chapter,
+      chapter: titleFromEntities(chapter, blocks, entities, index),
+    }));
 }
 
 export function buildOutline(
@@ -199,6 +209,25 @@ export function buildOutline(
     let outline = chronologicalChapters(chapters, blocks, entities, depth);
     const budget = Math.max(24, Math.round(blocks.length * Math.max(settings.sentenceKeep, 0.9)));
     outline = applyBudget(outline, budget);
+
+    // Lead with a deterministic question bank. The model is asked to expand
+    // these lines into question blocks, so no question can be lost even if the
+    // model overlooks one. Each subtopic is one question, kept as a single
+    // line so the question, its options and its answer cannot be split apart.
+    const questions = extractQuestions(blocks);
+    if (questions.length) {
+      const bank: DraftChapter = {
+        chapter: "Question Bank",
+        timeRange: [questions[0].start, questions[questions.length - 1].start],
+        subtopics: questions.map((question, index) => ({
+          title: `Q${index + 1}`,
+          timeRange: [question.start, question.start] as [number, number],
+          keyPoints: [questionToLine(question)],
+          allMentions: [{ t: question.start, gist: "mention" }],
+        })),
+      };
+      outline = [bank, ...outline];
+    }
     return { chapters: outline, passingMentions: 0, usedYouTubeChapters };
   }
 

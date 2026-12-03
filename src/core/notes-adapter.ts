@@ -2,6 +2,7 @@ import type { Masterpack } from "./types";
 import type { NotesBlock, NotesDocument, NotesSection, NotesSubsection, QuizItem } from "../lib/types";
 import { formatTimestamp } from "../lib/youtube/url";
 import { stripModelTokens } from "./notes/prose-cleaner";
+import { lineToQuestion } from "./segment/question-bank";
 
 function cleanInline(text: string): string {
   return text
@@ -202,6 +203,121 @@ export function parseFlashcards(markdown: string): { q: string; a: string }[] {
   return cards;
 }
 
+/** Heading that opens the question-bank part of the document. */
+export const QUESTION_BANK_HEADING = "Question Bank";
+
+// Multi-part videos prefix each chapter with "Part 2: ", so match the bank
+// heading with an optional part prefix.
+const QUESTION_BANK_TITLE = /^(?:part\s*\d+\s*:\s*)?question\s*bank$/i;
+const QB_QUESTION_HEADING = /^Q\s*(\d+)\s*[.):]\s*(.+)$/i;
+const QB_OPTION = /^([A-D])\s*[).:]\s*(.+)$/i;
+const QB_ANSWER = /^answer\s*[:\-]\s*(.+)$/i;
+const OPTION_LEADING = /^[A-D]\)\s+/;
+
+/**
+ * Reads the "## Question Bank" section the prompt asks for into structured
+ * quiz items. Each "### Q<n>. <question> [m:ss]" heading is one question; its
+ * option bullets and answer bullet follow underneath.
+ */
+export function extractQuestionBank(parsed: ProseSection[]): QuizItem[] {
+  const items: QuizItem[] = [];
+  for (const section of parsed) {
+    if (!QUESTION_BANK_TITLE.test(section.heading)) continue;
+    for (const sub of section.subsections) {
+      const heading = QB_QUESTION_HEADING.exec(sub.heading);
+      if (!heading) continue;
+      const q = cleanInline(heading[2]);
+      const options: string[] = [];
+      let answer = "";
+      for (const bullet of sub.bullets) {
+        const ans = QB_ANSWER.exec(bullet);
+        if (ans) {
+          answer = cleanInline(ans[1]);
+          continue;
+        }
+        const option = QB_OPTION.exec(bullet);
+        if (option) options.push(`${option[1].toUpperCase()}) ${cleanInline(option[2])}`);
+      }
+      if (!q) continue;
+      // A block with neither options nor an answer is a stray heading, not a
+      // question the teacher asked.
+      if (!options.length && !answer) continue;
+      items.push({ q, options, answer, timestamp: sub.timestamp });
+    }
+  }
+  return items;
+}
+
+/**
+ * Rebuilds the question bank from the deterministic masterpack chapter. Used
+ * when the model did not return a Question Bank section, so the practice paper
+ * is never missing.
+ */
+export function questionBankFromMasterpack(mp: Masterpack): QuizItem[] {
+  const items: QuizItem[] = [];
+  const seen = new Set<string>();
+  // Long videos are split into parts, so several chapters may be banks
+  // ("Question Bank", "Part 2: Question Bank", "Part 3: Question Bank").
+  for (const chapter of mp.outline) {
+    if (!QUESTION_BANK_TITLE.test(chapter.chapter.trim())) continue;
+    for (const subtopic of chapter.subtopics) {
+      for (const point of subtopic.keyPoints) {
+        const parsed = lineToQuestion(point, subtopic.timeRange[0]);
+        if (!parsed || !parsed.q) continue;
+        const key = parsed.q.toLowerCase().replace(/\s+/g, " ").trim();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        items.push({
+          q: parsed.q,
+          options: parsed.options.map((option, index) => {
+            const letter = String.fromCharCode(65 + index);
+            return OPTION_LEADING.test(option) ? option : `${letter}) ${option}`;
+          }),
+          answer: parsed.answer,
+          timestamp: parsed.start,
+        });
+      }
+    }
+  }
+  return items;
+}
+
+/**
+ * Keeps the notes to a readable number of topics. The model is asked for at
+ * most 15 sections, but if it over-splits, the least substantial sections are
+ * merged into their neighbour so no fact is lost and the document stays
+ * scannable instead of becoming 128 fragments.
+ */
+function limitSections(sections: NotesSection[], max = 15): NotesSection[] {
+  const out = sections.map((section) => ({ ...section }));
+  while (out.length > max) {
+    let smallest = 0;
+    let smallestWeight = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < out.length; i++) {
+      const section = out[i];
+      const weight =
+        section.bullets.length +
+        (section.subsections?.reduce((sum, sub) => sum + sub.blocks.length, 0) ?? 0);
+      // Never merge the first section away; it usually opens the lecture.
+      if (i === 0) continue;
+      if (weight < smallestWeight) {
+        smallestWeight = weight;
+        smallest = i;
+      }
+    }
+    if (smallest === 0) break;
+    const target = out[smallest - 1];
+    const victim = out[smallest];
+    target.blocks = [...(target.blocks ?? []), ...(victim.blocks ?? [])];
+    target.bullets = [...target.bullets, ...victim.bullets];
+    if (victim.subsections?.length) {
+      target.subsections = [...(target.subsections ?? []), ...victim.subsections];
+    }
+    out.splice(smallest, 1);
+  }
+  return out;
+}
+
 function proseToNotes(prose: string, mp: Masterpack, format?: string): NotesDocument {
   const normalizedFormat = (format ?? "").toLowerCase();
 
@@ -240,7 +356,22 @@ function proseToNotes(prose: string, mp: Masterpack, format?: string): NotesDocu
   let summary = "";
   const takeaways: string[] = [];
 
+  // The prompt writes the question bank as its own section. Pull it out first
+  // so it becomes a standalone part of the document, not a topic of notes. If
+  // the model left it out, rebuild it from the deterministic masterpack bank.
+  const bankItems = extractQuestionBank(parsed);
+  if (!bankItems.length) bankItems.push(...questionBankFromMasterpack(mp));
+  const questionSection: NotesSection | null = bankItems.length
+    ? {
+        heading: QUESTION_BANK_HEADING,
+        part: "questions",
+        bullets: bankItems.map((item) => item.q),
+        blocks: [{ type: "quiz", items: bankItems }],
+      }
+    : null;
+
   for (const section of parsed) {
+    if (QUESTION_BANK_TITLE.test(section.heading)) continue;
     if (/^key takeaways$/i.test(section.heading)) {
       takeaways.push(...section.bullets);
       continue;
@@ -294,10 +425,14 @@ function proseToNotes(prose: string, mp: Masterpack, format?: string): NotesDocu
     section.blocks = [...(section.blocks ?? []), { type: "bullets", items: facts }];
   }
 
+  // Keep the notes to a scannable number of real topics. The question bank is
+  // not part of this: it has its own part and is never merged away.
+  const notesSections = limitSections(sections);
+
   return {
     title: mp.title,
     summary: summary || `Study notes for ${mp.title}.`,
-    sections,
+    sections: questionSection ? [questionSection, ...notesSections] : notesSections,
     keyTakeaways: takeaways.length ? takeaways : fallbackTakeaways(mp),
   };
 }
@@ -402,7 +537,10 @@ function condenseSection(section: NotesSection, limit = 8): string[] {
  */
 export function buildRevisionSections(notes: NotesDocument): NotesSection[] {
   const source = notes.sections.filter(
-    (section) => section.part !== "revision" && !/^key takeaways$/i.test(section.heading),
+    (section) =>
+      section.part !== "revision" &&
+      section.part !== "questions" &&
+      !/^key takeaways$/i.test(section.heading),
   );
   const sections: NotesSection[] = [];
   const seen = new Set<string>();
@@ -444,15 +582,30 @@ export function masterpackToNotes(mp: Masterpack, prose?: string, format?: strin
     if (notes.sections.length) return notes;
   }
 
-  const sections: NotesSection[] = mp.outline.map((chapter) => ({
-    heading: chapter.chapter,
-    timestamp: chapter.timeRange[0],
-    bullets: [],
-    blocks: chapter.subtopics.flatMap((subtopic) => [
-      { type: "para" as const, text: `${subtopic.title} [${formatTimestamp(subtopic.timeRange[0])}]` },
-      { type: "bullets" as const, items: subtopic.keyPoints },
-    ]),
-  }));
+  const notesSections = mp.outline
+    .filter((chapter) => !QUESTION_BANK_TITLE.test(chapter.chapter.trim()))
+    .map((chapter) => ({
+      heading: chapter.chapter,
+      timestamp: chapter.timeRange[0],
+      bullets: [],
+      blocks: chapter.subtopics.flatMap((subtopic) => [
+        { type: "para" as const, text: `${subtopic.title} [${formatTimestamp(subtopic.timeRange[0])}]` },
+        { type: "bullets" as const, items: subtopic.keyPoints },
+      ]),
+    }));
+
+  const bank = questionBankFromMasterpack(mp);
+  const sections: NotesSection[] = bank.length
+    ? [
+        {
+          heading: QUESTION_BANK_HEADING,
+          part: "questions" as const,
+          bullets: bank.map((item) => item.q),
+          blocks: [{ type: "quiz" as const, items: bank }],
+        },
+        ...notesSections,
+      ]
+    : notesSections;
 
   return {
     title: mp.title,

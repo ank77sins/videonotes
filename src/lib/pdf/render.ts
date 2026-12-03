@@ -317,6 +317,27 @@ function cover(doc: PDFKit.PDFDocument, fonts: RegisteredFonts, input: RenderInp
 
 /* ------------------------------------------------------------- contents --- */
 
+const PART_META: Record<
+  "questions" | "notes" | "revision",
+  { kicker: string; title: string; tocLabel: string }
+> = {
+  questions: {
+    kicker: "Part 1",
+    title: "Question Bank — every question the teacher asked",
+    tocLabel: "Part 1 — Question Bank",
+  },
+  notes: {
+    kicker: "Part 2",
+    title: "Video Notes — what was taught, in order",
+    tocLabel: "Part 2 — Video Notes",
+  },
+  revision: {
+    kicker: "Part 3",
+    title: "Topic-wise Revision Cheatsheet",
+    tocLabel: "Part 3 — Topic-wise Revision",
+  },
+};
+
 function partDivider(
   doc: PDFKit.PDFDocument,
   fonts: RegisteredFonts,
@@ -359,11 +380,11 @@ function drawContents(
 ): void {
   type Row = { kind: "part"; label: string } | { kind: "section"; index: number };
   const rows: Row[] = [];
-  let lastPart: "notes" | "revision" | null = null;
+  let lastPart: "questions" | "notes" | "revision" | null = null;
   sections.forEach((section, index) => {
     const part = section.part ?? "notes";
     if (part !== lastPart) {
-      rows.push({ kind: "part", label: part === "revision" ? "Part 2 — Topic-wise Revision" : "Part 1 — Video Notes" });
+      rows.push({ kind: "part", label: PART_META[part].tocLabel });
       lastPart = part;
     }
     rows.push({ kind: "section", index });
@@ -730,6 +751,45 @@ function quizBlock(
     );
     doc.moveDown(0.7);
   }
+}
+
+/**
+ * The question bank: every question the teacher asked, in spoken order, with
+ * its options and the correct answer directly underneath so it reads like a
+ * practice paper instead of a hidden answer key.
+ */
+function quizBankBlock(
+  doc: PDFKit.PDFDocument,
+  fonts: RegisteredFonts,
+  items: { q: string; options: string[]; answer: string; timestamp?: number }[],
+): void {
+  items.forEach((item, index) => {
+    ensureSpace(doc, 96);
+    const ts = item.timestamp !== undefined ? `   (${formatTimestamp(item.timestamp)})` : "";
+    writeRich(doc, fonts, `${index + 1}. ${item.q}${ts}`, {
+      x: PAGE.margin,
+      width: CONTENT_WIDTH,
+      size: BODY_SIZE,
+      bold: true,
+      color: COLORS.ink,
+      lineGap: BODY_LEADING,
+    });
+    doc.moveDown(0.2);
+    item.options.forEach((option) => bullet(doc, fonts, option));
+    if (item.answer) {
+      ensureSpace(doc, 32);
+      writeRich(doc, fonts, `✓ Answer: ${item.answer}`, {
+        x: PAGE.margin + 18,
+        width: CONTENT_WIDTH - 18,
+        size: BODY_SIZE,
+        bold: true,
+        color: COLORS.teal,
+        lineGap: BODY_LEADING,
+      });
+      doc.moveDown(0.2);
+    }
+    doc.moveDown(0.6);
+  });
 }
 
 function flashcardsBlock(
@@ -1129,16 +1189,12 @@ export async function renderPdf(input: RenderInput): Promise<void> {
   takeawaysBox(doc, fonts, notes.keyTakeaways);
 
   const pageOf: number[] = [];
-  let currentPart: "notes" | "revision" | null = null;
+  let currentPart: "questions" | "notes" | "revision" | null = null;
   sections.forEach((section, index) => {
     const part = section.part ?? "notes";
     if (part !== currentPart) {
-      partDivider(
-        doc,
-        fonts,
-        part === "revision" ? "Part 2" : "Part 1",
-        part === "revision" ? "Topic-wise Revision Cheatsheet" : "Video Notes — what was taught, in order",
-      );
+      const meta = PART_META[part];
+      partDivider(doc, fonts, meta.kicker, meta.title);
       currentPart = part;
     }
     sectionHeading(
@@ -1149,10 +1205,19 @@ export async function renderPdf(input: RenderInput): Promise<void> {
       options.includeTimestamps ? section.timestamp : undefined,
     );
     // The heading may itself have started a new page, so read the page number
-    // after drawing it rather than before.
-    pageOf[index] = doc.bufferedPageRange().count - firstBodyIndex + 1;
-    if (section.blocks?.length) renderBlocks(doc, fonts, section.blocks);
-    else section.bullets.forEach((item) => bullet(doc, fonts, item));
+    // after drawing it rather than before. The footer prints
+    // `pageIndex - firstBodyIndex + 1`, so the TOC must use the same formula.
+    pageOf[index] = doc.bufferedPageRange().count - 1 - firstBodyIndex + 1;
+    if (part === "questions" && section.blocks?.length) {
+      for (const block of section.blocks) {
+        if (block.type === "quiz") quizBankBlock(doc, fonts, block.items);
+        else renderBlocks(doc, fonts, [block]);
+      }
+    } else if (section.blocks?.length) {
+      renderBlocks(doc, fonts, section.blocks);
+    } else {
+      section.bullets.forEach((item) => bullet(doc, fonts, item));
+    }
     renderSubsections(doc, fonts, section.subsections);
   });
 
