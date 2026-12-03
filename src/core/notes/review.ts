@@ -31,6 +31,7 @@ WHAT TO FIX
 
 HARD RULES
 - Return the SAME Markdown structure: "# title", "## topic [m:ss]", paragraphs, "- bullets", "1. steps", "> ★ Exam tip: ...", "| tables |", "### subheading", "## Key takeaways".
+- PRESERVE QUESTION BLOCKS. If the document contains a question the teacher asked, written as "**Q: ...**" with option bullets "- A) ..." and an "- **Answer: ...**" bullet, keep it as a question block: keep the question, all its options and its answer. Never turn a question into a statement of fact, and never delete its options or answer.
 - Keep every heading and every timestamp that is present. Never drop a whole topic.
 - NEVER delete facts or bullets. You may fix and add, but every section must keep all its concrete facts (years, names, numbers, titles). Never collapse a section into one summary sentence.
 - Do not add a preamble, an explanation, or a code fence. Output ONLY the corrected Markdown.

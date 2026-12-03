@@ -15,7 +15,7 @@ import { buildAdaptiveLeaves, type LeafPart } from "@/core/chunk-adaptive";
 import { fitMasterpackToBudget, MASTERPACK_TOKEN_BUDGET } from "@/core/chunk-fit";
 import { countTokens } from "@/core/tokens";
 import { briefToPromptText, goalGuidance } from "@/lib/study/brief";
-import { masterpackToNotes } from "@/core/notes-adapter";
+import { appendRevisionPart, masterpackToNotes } from "@/core/notes-adapter";
 import { detectLanguage } from "@/core/fetch/language-detect";
 import type { FetchedVideo } from "@/core/types";
 import type {
@@ -803,7 +803,7 @@ export async function buildNotes(
   const effectiveCfg: LlmConfig = resolvedKey && !cfg.apiKey ? { ...cfg, apiKey: resolvedKey } : cfg;
   if (!isConfigured(effectiveCfg) || provider === "none") {
     onProgress?.("Building notes from the local masterpack", 100);
-    return { notes: buildLocalNotes(), usedAi: false };
+    return { notes: appendRevisionPart(buildLocalNotes(), options.studyBrief?.outputFormat ?? options.outputFormat), usedAi: false };
   }
 
   try {
@@ -855,7 +855,7 @@ export async function buildNotes(
         format: prompt.format,
         onProgress,
       });
-      return { notes: reviewed, usedAi: true };
+      return { notes: appendRevisionPart(reviewed, prompt.format), usedAi: true };
     }
 
     onProgress?.("Formatting the masterpack (one API call)", 72);
@@ -886,10 +886,10 @@ export async function buildNotes(
       format: prompt.format,
       onProgress,
     });
-    return { notes: reviewed, usedAi: true };
+    return { notes: appendRevisionPart(reviewed, prompt.format), usedAi: true };
   } catch (error) {
     const reason = error instanceof Error ? error.message : "The AI model failed.";
-    return { notes: { ...buildLocalNotes(), warning: reason }, usedAi: false };
+    return { notes: { ...appendRevisionPart(buildLocalNotes(), options.studyBrief?.outputFormat ?? options.outputFormat), warning: reason }, usedAi: false };
   }
 }
 

@@ -317,6 +317,38 @@ function cover(doc: PDFKit.PDFDocument, fonts: RegisteredFonts, input: RenderInp
 
 /* ------------------------------------------------------------- contents --- */
 
+function partDivider(
+  doc: PDFKit.PDFDocument,
+  fonts: RegisteredFonts,
+  kicker: string,
+  title: string,
+): void {
+  doc.addPage();
+  const top = PAGE.margin;
+  doc.save();
+  doc.roundedRect(PAGE.margin, top, CONTENT_WIDTH, 104, 10).fill(COLORS.accentSoft);
+  doc.rect(PAGE.margin, top, 5, 104).fill(COLORS.accent);
+  doc.restore();
+  writeText(doc, fonts, kicker.toUpperCase(), {
+    x: PAGE.margin + 26,
+    y: top + 24,
+    width: CONTENT_WIDTH - 52,
+    size: 9,
+    bold: true,
+    color: COLORS.accent,
+  });
+  writeText(doc, fonts, title, {
+    x: PAGE.margin + 26,
+    y: top + 44,
+    width: CONTENT_WIDTH - 52,
+    size: 17,
+    bold: true,
+    color: COLORS.ink,
+    lineGap: 3,
+  });
+  doc.y = top + 132;
+}
+
 function drawContents(
   doc: PDFKit.PDFDocument,
   fonts: RegisteredFonts,
@@ -325,14 +357,28 @@ function drawContents(
   tocPageIndexes: number[],
   includeTimestamps: boolean,
 ): void {
-  sections.forEach((section, i) => {
-    const slot = Math.floor(i / TOC_PER_PAGE);
-    const pageIndex = tocPageIndexes[Math.min(slot, tocPageIndexes.length - 1)];
-    if (pageIndex === undefined) return;
+  type Row = { kind: "part"; label: string } | { kind: "section"; index: number };
+  const rows: Row[] = [];
+  let lastPart: "notes" | "revision" | null = null;
+  sections.forEach((section, index) => {
+    const part = section.part ?? "notes";
+    if (part !== lastPart) {
+      rows.push({ kind: "part", label: part === "revision" ? "Part 2 — Topic-wise Revision" : "Part 1 — Video Notes" });
+      lastPart = part;
+    }
+    rows.push({ kind: "section", index });
+  });
 
-    const onFirstPage = i % TOC_PER_PAGE === 0;
-    if (onFirstPage) {
-      doc.switchToPage(pageIndex);
+  let line = 0;
+  for (const row of rows) {
+    const slot = Math.floor(line / TOC_PER_PAGE);
+    const lineOnPage = line % TOC_PER_PAGE;
+    const pageIndex = tocPageIndexes[Math.min(slot, tocPageIndexes.length - 1)];
+    line++;
+    if (pageIndex === undefined) continue;
+
+    doc.switchToPage(pageIndex);
+    if (lineOnPage === 0) {
       doc.y = PAGE.margin;
       writeText(doc, fonts, "Contents", {
         x: PAGE.margin,
@@ -345,11 +391,24 @@ function drawContents(
       doc.y = PAGE.margin + 30;
       rule(doc, doc.y);
       doc.y += 16;
-    } else {
-      doc.switchToPage(pageIndex);
     }
 
-    const numLabel = `${i + 1}.`;
+    if (row.kind === "part") {
+      const y = doc.y + 4;
+      writeText(doc, fonts, row.label.toUpperCase(), {
+        x: PAGE.margin,
+        y,
+        width: CONTENT_WIDTH,
+        size: 8.5,
+        bold: true,
+        color: COLORS.accentDeep,
+      });
+      doc.y = y + 18;
+      continue;
+    }
+
+    const i = row.index;
+    const section = sections[i];
     const label = `${i + 1}.  ${section.heading}`;
     const pageLabel = String(pageOf[i] ?? 0);
     const y = doc.y;
@@ -360,7 +419,7 @@ function drawContents(
     const maxLabel = CONTENT_WIDTH - pageWidth - 30;
     const text = labelWidth > maxLabel ? `${label.slice(0, Math.floor(maxLabel / 5.4))}…` : label;
 
-    writeText(doc, fonts, numLabel, {
+    writeText(doc, fonts, `${i + 1}.`, {
       x: PAGE.margin,
       y,
       width: 24,
@@ -415,7 +474,7 @@ function drawContents(
     });
 
     doc.y = y + 22;
-  });
+  }
 }
 
 /* ----------------------------------------------------------------- body --- */
@@ -1020,7 +1079,8 @@ export async function renderPdf(input: RenderInput): Promise<void> {
   cover(doc, fonts, input);
 
   const sections = notes.sections;
-  const tocPages = Math.max(1, Math.ceil(sections.length / TOC_PER_PAGE));
+  // Two extra TOC lines for the part headers.
+  const tocPages = Math.max(1, Math.ceil((sections.length + 2) / TOC_PER_PAGE));
   const tocPageIndexes: number[] = [];
   for (let i = 0; i < tocPages; i++) {
     doc.addPage();
@@ -1077,7 +1137,18 @@ export async function renderPdf(input: RenderInput): Promise<void> {
   takeawaysBox(doc, fonts, notes.keyTakeaways);
 
   const pageOf: number[] = [];
+  let currentPart: "notes" | "revision" | null = null;
   sections.forEach((section, index) => {
+    const part = section.part ?? "notes";
+    if (part !== currentPart) {
+      partDivider(
+        doc,
+        fonts,
+        part === "revision" ? "Part 2" : "Part 1",
+        part === "revision" ? "Topic-wise Revision Cheatsheet" : "Video Notes — what was taught, in order",
+      );
+      currentPart = part;
+    }
     pageOf[index] = doc.bufferedPageRange().count - firstBodyIndex + 1;
     sectionHeading(
       doc,

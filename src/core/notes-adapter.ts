@@ -100,12 +100,14 @@ export function parseProseMarkdown(markdown: string): ProseSection[] {
       const parsedBullet = parseTimestampTag(bullet[1]);
       const text = parsedBullet.text;
 
-      if (indent >= 2 && currentSub) {
+      // A bullet after an "###" heading belongs to that subsection until the
+      // next heading, whether or not the model indented it.
+      if (currentSub) {
         currentSub.bullets.push(text);
         continue;
       }
 
-      if (indent >= 2 && !currentSub && lastTopBullet) {
+      if (indent >= 2 && lastTopBullet) {
         const container = lastTopBullet.container;
         const index = container.lastIndexOf(lastTopBullet.text);
         if (index !== -1) container.splice(index, 1);
@@ -246,6 +248,7 @@ function proseToNotes(prose: string, mp: Masterpack, format?: string): NotesDocu
 
     const blocks: NotesBlock[] = [];
     if (section.paragraphs.length) blocks.push({ type: "para", text: section.paragraphs.join("\n\n") });
+    if (section.bullets.length) blocks.push({ type: "bullets", items: section.bullets });
 
     const subsections: NotesSubsection[] = section.subsections.map((sub) => ({
       heading: sub.heading,
@@ -309,6 +312,123 @@ function fallbackTakeaways(mp: Masterpack): string[] {
     }
   }
   return points;
+}
+
+/** Heading that opens the topic-wise revision part of the document. */
+export const REVISION_HEADING = "Topic-wise Revision Cheatsheet";
+
+const OPTION_LINE = /^[A-Da-d][).]\s+\S/;
+const ANSWER_LINE = /^\**\s*(?:answer|correct answer|ans)\s*[:\-]\s*(.+?)\**$/i;
+const QUESTION_LINE = /^\**\s*Q\s*[:\-]\s*(.+?)\**$/i;
+
+function dedupe(items: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    const text = item.replace(/\s+/g, " ").trim();
+    if (!text) continue;
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(text);
+  }
+  return out;
+}
+
+/**
+ * Condenses one notes section into revision lines: facts stay, MCQ option lists
+ * collapse into "Q: … → Answer: …" so the cheatsheet is scannable.
+ */
+function condenseSection(section: NotesSection): string[] {
+  const out: string[] = [];
+  let pendingQuestion: string | null = null;
+
+  const handleBullet = (raw: string) => {
+    const item = raw.replace(/\s+/g, " ").trim();
+    if (!item) return;
+    const answer = ANSWER_LINE.exec(item);
+    if (answer && pendingQuestion) {
+      out.push(`${pendingQuestion} → ${answer[1].replace(/\s+/g, " ").trim()}`);
+      pendingQuestion = null;
+      return;
+    }
+    if (pendingQuestion && OPTION_LINE.test(item)) return;
+    out.push(item);
+  };
+
+  const blocks = section.blocks?.length
+    ? section.blocks
+    : section.bullets.length
+      ? ([{ type: "bullets", items: section.bullets }] as NotesBlock[])
+      : [];
+
+  for (const block of blocks) {
+    if (block.type === "para") {
+      for (const line of block.text.split(/\n{2,}/)) {
+        const text = line.replace(/\s+/g, " ").trim();
+        if (!text) continue;
+        const question = QUESTION_LINE.exec(text);
+        if (question) {
+          pendingQuestion = `Q: ${question[1].replace(/\s+/g, " ").trim()}`;
+          continue;
+        }
+        out.push(text);
+      }
+    } else if (block.type === "bullets") {
+      block.items.forEach(handleBullet);
+    } else if (block.type === "steps") {
+      block.items.forEach((item, index) => out.push(`${index + 1}. ${item}`));
+    } else if (block.type === "tip") {
+      out.push(`★ ${block.text}`);
+    }
+  }
+
+  if (pendingQuestion) out.push(pendingQuestion);
+
+  for (const sub of section.subsections ?? []) {
+    const facts = sub.blocks.flatMap((block) => (block.type === "bullets" ? block.items : []));
+    if (facts.length && sub.heading) out.push(`**${sub.heading}**`);
+    facts.forEach(handleBullet);
+  }
+
+  return dedupe(out).slice(0, 12);
+}
+
+/**
+ * Builds the second part of the document: a topic-wise revision cheatsheet
+ * condensed from the notes just written. It is derived locally so it always
+ * covers every topic, independent of how many API parts the notes took.
+ */
+export function buildRevisionSections(notes: NotesDocument): NotesSection[] {
+  const source = notes.sections.filter(
+    (section) => section.part !== "revision" && !/^key takeaways$/i.test(section.heading),
+  );
+  const sections: NotesSection[] = [];
+  for (const section of source) {
+    const facts = condenseSection(section);
+    if (!facts.length) continue;
+    sections.push({
+      heading: section.heading,
+      timestamp: section.timestamp,
+      part: "revision",
+      bullets: facts,
+      blocks: [{ type: "bullets", items: facts }],
+    });
+  }
+  return sections;
+}
+
+/**
+ * Appends the topic-wise revision part to a document. Structured formats
+ * (quiz, flashcards) are left untouched: they are not prose documents.
+ */
+export function appendRevisionPart(notes: NotesDocument, format?: string): NotesDocument {
+  const normalized = (format ?? "").toLowerCase();
+  if (normalized === "quiz" || normalized === "flashcards") return notes;
+  if (notes.sections.some((section) => section.part === "revision")) return notes;
+  const revision = buildRevisionSections(notes);
+  if (!revision.length) return notes;
+  return { ...notes, sections: [...notes.sections, ...revision] };
 }
 
 export function masterpackToNotes(mp: Masterpack, prose?: string, format?: string): NotesDocument {

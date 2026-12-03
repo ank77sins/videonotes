@@ -66,22 +66,56 @@ WRITING STYLE.
 12. No preamble, no "Here are your notes", no meta commentary.
 13. Do not wrap the output in a code fence.
 
+14. FOLLOW THE VIDEO IN ORDER. These are lecture notes that must track what was
+    actually taught, in the order it was taught. Keep every chapter and subtopic
+    in masterpack order, each with its timestamp range.
+
+15. PRESERVE EVERY QUESTION ASKED IN THE LECTURE. When the teacher poses a
+    question (MCQ, fill-in-the-blank, "who/what/which" question), reproduce it
+    as a question, not as a statement of fact. Keep the options and the correct
+    answer exactly as taught, using this shape:
+
+    **Q: <question as asked>**
+    - A) <option>
+    - B) <option>
+    - C) <option>
+    - D) <option>
+    - **Answer: <letter>) <correct option>**
+
+    If the teacher explained the answer, add that explanation as a bullet under
+    the answer. If a question had no options, write the question and its answer.
+    Never merge two questions into one bullet, and never drop a question just
+    because the topic repeats.
+
+16. KEEP THE TEACHER'S OWN EXAMPLES AND NUMBERS. If the teacher says "for
+    example, Article 356 was used in 1992", keep the example and the year.
+
 OUTPUT FORMAT (Markdown)
 # <video title>
 
-## <Topic> [<start>-<end>]
-<1-2 sentences: what this topic is>
+## <Topic as taught> [<start>-<end>]
+<1-2 sentences: what this part of the lecture covers>
 
-- <concrete fact>
-- <concrete fact>
-
-### <Subtopic> [<start>-<end>]
+- <concrete fact / definition / provision>
 - <concrete fact>
 
-Repeat for every chapter. End with:
+**Q: <question the teacher asked>**
+- A) <option>
+- B) <option>
+- C) <option>
+- D) <option>
+- **Answer: <letter>) <correct option>**
+
+### <Subtopic as taught> [<start>-<end>]
+- <concrete fact>
+
+Repeat for every chapter, in video order. End with:
 
 ## Key takeaways
 - <3 to 6 one-line takeaways drawn from the masterpack>
+
+Do NOT write a topic-wise cheatsheet or revision table: that is generated
+separately from the masterpack and appended after your notes.
 `;
 
 export interface MasterPromptOptions {

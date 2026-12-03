@@ -156,6 +156,12 @@ export interface NotesSection {
   bullets: string[];
   blocks?: NotesBlock[];
   subsections?: NotesSubsection[];
+  /**
+   * Which part of the document this section belongs to:
+   * "notes" = faithful, chronological video notes; "revision" = topic-wise
+   * cheatsheet for revision. Undefined is treated as "notes".
+   */
+  part?: "notes" | "revision";
 }
 
 export interface NotesDocument {
